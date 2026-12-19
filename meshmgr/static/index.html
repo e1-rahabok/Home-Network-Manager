@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Home Network Manager</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<nav>
+  <div class="brand">Home Network Manager<small>Home network observability</small></div>
+  <div id="navlinks"></div>
+  <div class="foot" id="navfoot"></div>
+</nav>
+<div class="wrap">
+  <header>
+    <h1 id="title">Overview</h1>
+    <div id="status">Loading…</div>
+    <div class="seg" id="range"></div>
+    <button id="pollBtn" title="Read the router now">Poll now</button>
+    <button id="pauseBtn" title="Stop logging in to the router for 30 minutes so you can use its web admin">Pause 30 min</button>
+  </header>
+  <main id="page"></main>
+</div>
+<div class="tip" id="tip"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

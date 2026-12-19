@@ -1,0 +1,5 @@
+tplinkrouterc6u>=5.46,<6
+fastapi>=0.115
+uvicorn>=0.30
+keyring>=25
+requests>=2.31

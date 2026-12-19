@@ -1,0 +1,300 @@
+"""Two loops: router polling (every minute, every 10 s in live mode) and ping (15 s, 1 s in live mode)."""
+from __future__ import annotations
+
+import logging
+import socket
+import threading
+import time
+from urllib.parse import urlparse
+
+from . import events as ev
+from .config import Settings
+from .links import own_cable_speeds
+from .parse import OBJECTS, normalise
+from .ping import ping_all
+from .router import HB710, RouterBusy, WrongPassword
+from .store import Store
+
+log = logging.getLogger(__name__)
+UNREACHABLE_AFTER_S = 30
+WRONG_PASSWORD_BACKOFF_S = 30 * 60
+LIVE_ROUTER_S = 10
+LIVE_PING_S = 1
+NORMAL_PING_S = 15
+MONITOR_GAP_S = 90  # no pings for this long means this computer slept, not that the mesh was down
+
+
+class Collector:
+    def __init__(self, settings: Settings, store: Store):
+        self.s = settings
+        self.store = store
+        self.router: HB710 | None = None
+        self.last: dict | None = store.get_kv("last_snapshot")
+        self.last_ts: float | None = store.get_kv("last_snapshot_ts")
+        self.node_ips: dict[str, str] = store.get_kv("node_ips", {})  # MAC -> last address the router gave
+        if self._remember_ips(self.last):
+            store.set_kv("node_ips", self.node_ips)
+        self.flaps: dict = store.get_kv("flaps", {})
+        self.unstable = {n.get("name") for n in (self.last or {}).get("nodes", []) if n.get("unstable_changes")}
+        if self.last:
+            self.mark_devices(self.last)
+        self.status = "starting"
+        self.paused_until = 0.0
+        self.blocked_until = 0.0
+        self.live_until = 0.0
+        self.ping_down_since: dict[str, float] = {}
+        self.ping_alerted: set[str] = set()
+        self.ping_last: dict[str, float | None] = {}
+        self.ping_last_ts: float | None = None
+        self.dns_ms: float | None = None
+        self.poll_seconds_last: float | None = None
+        self._stop = threading.Event()
+        self._wake = threading.Event()
+
+    # -- control ------------------------------------------------------------
+    @property
+    def live(self) -> bool:
+        return time.time() < self.live_until
+
+    def touch_live(self, seconds: float = 15) -> None:
+        was = self.live
+        self.live_until = max(self.live_until, time.time() + seconds)
+        if not was:
+            self._wake.set()
+
+    def pause(self, minutes: int) -> None:
+        self.paused_until = time.time() + minutes * 60
+        self.status = f"paused for {minutes} min so you can use the web admin"
+
+    def resume(self) -> None:
+        self.paused_until = 0
+        self.blocked_until = 0
+        self._wake.set()
+
+    def poll_now(self) -> None:
+        self._wake.set()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._wake.set()
+
+    def start(self) -> None:
+        threading.Thread(target=self._router_loop, name="router", daemon=True).start()
+        threading.Thread(target=self._ping_loop, name="ping", daemon=True).start()
+
+    def _router_loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self.poll_once()
+            except Exception as exc:  # noqa: BLE001
+                log.exception("poll failed")
+                self.status = f"error: {exc}"
+            self._wake.wait(LIVE_ROUTER_S if self.live else self.s.poll_seconds)
+            self._wake.clear()
+
+    def _ping_loop(self) -> None:
+        while not self._stop.is_set():
+            t0 = time.monotonic()
+            try:
+                self.ping_once()
+            except Exception:  # noqa: BLE001
+                log.exception("ping failed")
+            step = LIVE_PING_S if self.live else NORMAL_PING_S
+            self._stop.wait(max(0.2, step - (time.monotonic() - t0)))
+
+    # -- ping ---------------------------------------------------------------
+    def _remember_ips(self, snap: dict | None) -> bool:
+        new = {n["mac"]: n["ip"] for n in (snap or {}).get("nodes", []) if n.get("mac") and n.get("ip")}
+        changed = any(self.node_ips.get(m) != ip for m, ip in new.items())
+        self.node_ips.update(new)
+        return changed
+
+    def _event(self, severity: str, kind: str, subject: str, message: str, ts: float) -> None:
+        """Events of a unit already reported as unstable stay in the log but don't alert again."""
+        if subject in self.unstable and kind in ev.FLAP_KINDS:
+            severity, kind = "info" if severity == "info" else "warning", "repeat_" + kind
+        self.store.add_event(severity, kind, subject, message, ts)
+
+    def _silent_nodes(self, snap: dict) -> set[str]:
+        down = {n["name"] for n in snap["nodes"]
+                if (n.get("ip") or self.node_ips.get(n.get("mac"))) in self.ping_alerted}
+        main = {n["name"] for n in snap["nodes"] if n.get("role") == "main"}
+        return set() if down & main else down  # everything is silent: this server lost its own connection
+
+    def _mark_answering(self, snap: dict, ts: float) -> None:
+        """The router's mesh list can say "offline" for a unit that is up, so check it against ping."""
+        fresh = self.ping_last_ts is not None and ts - self.ping_last_ts < 2 * NORMAL_PING_S
+        for n in snap["nodes"]:
+            if n.get("online") is False:
+                ip = n.get("ip") or self.node_ips.get(n.get("mac"))
+                n["answers_ping"] = bool(fresh and ip and self.ping_last.get(ip) is not None)
+
+    def ping_targets(self) -> dict[str, str]:
+        t = {urlparse(self.s.router_url).hostname or "192.168.0.1": "Main router"}
+        nodes = (self.last or {}).get("nodes", [])
+        for n in nodes:
+            if n.get("ip"):
+                t[n["ip"]] = n.get("name") or n["ip"]
+        # While a node is offline the router gives no address: keep using the last one seen for its MAC.
+        for n in nodes:
+            ip = None if n.get("ip") else self.node_ips.get(n.get("mac"))
+            if ip:
+                t.setdefault(ip, n.get("name") or ip)
+        # A configured address never stands in for a mesh node, because it may be out of date.
+        names = {n.get("name") for n in nodes}
+        t.update({ip: label for ip, label in self.s.extra_ping.items() if label not in names and ip not in t})
+        t.update(self.s.internet_targets)
+        return t
+
+    def ping_once(self) -> None:
+        ts = time.time()
+        targets = self.ping_targets()
+        if self.ping_last_ts is not None and ts - self.ping_last_ts > MONITOR_GAP_S:
+            self.ping_down_since.clear()
+            self.ping_alerted.clear()
+            self.store.add_event("info", "monitor_gap", "server",
+                                 f"This server was asleep or stalled for {int((ts - self.ping_last_ts) / 60)} min; "
+                                 "nothing was recorded in that time", ts)
+        for ip in set(self.ping_down_since) - set(targets):
+            self.ping_down_since.pop(ip)
+            self.ping_alerted.discard(ip)
+        results = ping_all(targets)
+        self.store.add_pings(ts, {ip: (targets[ip], rtt) for ip, rtt in results.items()})
+        self.ping_last, self.ping_last_ts = results, ts
+        for ip, rtt in results.items():
+            label = targets[ip]
+            if rtt is None:
+                since = self.ping_down_since.setdefault(ip, ts)
+                if ts - since >= UNREACHABLE_AFTER_S and ip not in self.ping_alerted:
+                    self.ping_alerted.add(ip)
+                    self._event("critical", "unreachable", label,
+                                         f"{label} ({ip}) has not answered ping for {int(ts - since)} s", ts)
+            else:
+                since = self.ping_down_since.pop(ip, None)
+                if ip in self.ping_alerted:
+                    self.ping_alerted.discard(ip)
+                    self._event("info", "reachable", label,
+                                         f"{label} ({ip}) answers ping again after {int(ts - since)} s", ts)
+
+    def ping_status(self) -> dict:
+        targets = self.ping_targets()
+        now = time.time()
+        return {ip: {"label": label, "rtt_ms": self.ping_last.get(ip),
+                     "down_s": round(now - self.ping_down_since[ip]) if ip in self.ping_down_since else 0,
+                     "internet": ip in self.s.internet_targets}
+                for ip, label in targets.items()}
+
+    # -- router -------------------------------------------------------------
+    def _dns_check(self) -> None:
+        if not self.s.dns_check_host:
+            return
+        t0 = time.monotonic()
+        try:
+            socket.getaddrinfo(self.s.dns_check_host, 443)
+            self.dns_ms = round((time.monotonic() - t0) * 1000, 1)
+        except OSError:
+            self.dns_ms = None
+
+    def apply_overrides(self, snap: dict) -> None:
+        ov = self.store.overrides()
+        for c in snap.get("clients", []):
+            o = ov.get(c.get("mac"))
+            if o:
+                c["name"] = o.get("name") or c.get("name")
+                c["type"] = o.get("type") or c.get("type")
+
+    @staticmethod
+    def _add_own_speeds(snap: dict) -> None:
+        """Fill in the cable speed of the computer this runs on, when the router doesn't know it."""
+        missing = [c for c in snap.get("clients", []) if c.get("wired") and not c.get("rate_mbps")]
+        own = own_cable_speeds() if missing else {}
+        for c in missing:
+            if c.get("mac") in own:
+                c["rate_mbps"], c["rate_source"] = own[c["mac"]], "this computer"
+
+    def mark_devices(self, snap: dict) -> None:
+        """Tell the pages which entries are the same device."""
+        known = {r["mac"]: r for r in self.store.clients()}
+        for c in snap.get("clients", []) + [c for n in snap.get("nodes", []) for c in n.get("client_list", [])]:
+            k = known.get(c.get("mac"), {})
+            c["device"] = k.get("device", c.get("mac"))
+            if c.get("type") in (None, "unknown"):
+                c["type"] = k.get("type") or "unknown"
+
+    def poll_once(self) -> None:
+        ts = time.time()
+        t0 = time.monotonic()
+        if ts < self.paused_until:
+            self.store.add_poll(ts, False, "paused", None, 0)
+            return
+        if ts < self.blocked_until:
+            self.store.add_poll(ts, False, "blocked", self.status, 0)
+            return
+        self._dns_check()
+
+        password = self.s.password()
+        if not password:
+            self.status = "no router password saved yet: run `python -m meshmgr set-password` (ping only until then)"
+            self.store.add_poll(ts, False, "no_password", None, time.monotonic() - t0)
+            return
+        if self.router is None or self.router.password != password:
+            self.router = HB710(self.s.router_url, self.s.username, password, self.s.verify_tls)
+
+        try:
+            self.router.login()
+        except RouterBusy as exc:
+            self.status = "web admin is in use; router data skipped this round (ping still runs)"
+            self.store.add_poll(ts, False, "busy", str(exc), time.monotonic() - t0)
+            return
+        except WrongPassword as exc:
+            self.blocked_until = ts + WRONG_PASSWORD_BACKOFF_S
+            self.status = ("the router rejected the saved password; waiting 30 min before trying again "
+                           "(to avoid a lockout). Save the right one with `python -m meshmgr set-password`.")
+            self.store.add_event("critical", "login_failed", "router", str(exc), ts)
+            self.store.add_poll(ts, False, "wrong_password", str(exc), time.monotonic() - t0)
+            return
+        except Exception as exc:  # noqa: BLE001
+            self.status = f"cannot reach the router web admin: {exc.__class__.__name__}"
+            self.store.add_poll(ts, False, "unreachable", str(exc)[:300], time.monotonic() - t0)
+            return
+
+        try:
+            raw = self.router.read_many(OBJECTS)
+        finally:
+            self.router.logout()
+
+        snap = normalise(raw)
+        ev.settle(self.last, snap)
+        self._mark_answering(snap, ts)
+        for n in snap["nodes"]:
+            n["label_variant"] = self.s.unit_labels.get(n["name"])
+        self.apply_overrides(snap)
+        self._add_own_speeds(snap)
+        snap["dns_ms"] = self.dns_ms
+        if not self.live or int(ts) % 60 < LIVE_ROUTER_S:
+            self.store.add_raw(ts, raw)
+        wired = self.store.get_kv("wired_state", {})
+        changes = ev.diff(self.last, snap) + ev.track_wired(wired, snap, ts, self.last)
+        flaps = ev.track_flaps(self.flaps, snap, ts, self._silent_nodes(snap))
+        self.store.set_kv("flaps", self.flaps)
+        self.store.add_snapshot(ts, snap)
+        self.mark_devices(snap)
+        self.store.set_kv("wired_state", wired)
+        self.unstable = {n["name"] for n in snap["nodes"] if n.get("unstable_changes")}
+        for severity, kind, subject, message in changes:
+            self._event(severity, kind, subject, message, ts)
+        for severity, kind, subject, message in flaps:
+            self.store.add_event(severity, kind, subject, message, ts)
+        if self._remember_ips(snap):
+            self.store.set_kv("node_ips", self.node_ips)
+        self.last, self.last_ts = snap, ts
+        self.store.set_kv("last_snapshot", snap)
+        self.store.set_kv("last_snapshot_ts", ts)
+        n_ok = sum(1 for v in raw.values() if isinstance(v, list))
+        self.poll_seconds_last = round(time.monotonic() - t0, 2)
+        devices = len({c["device"] for c in snap.get("clients", [])})
+        self.status = (f"ok: {len(snap['nodes'])} nodes, {devices} devices "
+                       f"({n_ok}/{len(raw)} objects answered)")
+        self.store.add_poll(ts, True, "ok", None, time.monotonic() - t0)
+        if int(ts) % 86400 < self.s.poll_seconds:
+            self.store.prune()

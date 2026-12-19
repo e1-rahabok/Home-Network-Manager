@@ -1,0 +1,16 @@
+# For an always-on box on the home LAN (mini PC, Raspberry Pi 4/5, NAS with Docker).
+# Put HB710_PASSWORD in a .env file next to this one (it stays on that box).
+services:
+  meshmgr:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      BIND: 0.0.0.0
+      DB_PATH: /data/mesh.db
+    ports:
+      - "8710:8710"   # LAN only; do not forward this port on the router
+    volumes:
+      - ./data:/data
+    cap_add:
+      - NET_RAW       # for ping
