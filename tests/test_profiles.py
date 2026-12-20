@@ -5,8 +5,9 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
+from meshmgr import probes
 from meshmgr import scan as scan_mod
-from meshmgr.announce import guess_os, mdns_question, parse_dhcp, parse_mdns, parse_ssdp
+from meshmgr.announce import guess_os, parse_dhcp, parse_mdns, parse_ssdp
 from meshmgr.config import Settings
 from meshmgr.listen import Listener
 from meshmgr.makers import Makers, parse
@@ -62,7 +63,7 @@ def test_mdns_answer_and_damaged_packets():
     for i in range(len(d)):
         parse_mdns(d[:i])  # never raises
     assert parse_mdns(struct.pack("!6H", 0, 0x8400, 0, 1, 0, 0) + b"\xc0\x0c") == {}  # points at itself
-    assert parse_mdns(mdns_question()) == {}
+    assert parse_mdns(probes._question([(["_ssh", "_tcp", "local"], 12)])) == {}
 
 
 def test_ssdp_only_announcements():
@@ -89,15 +90,15 @@ def test_os_is_claimed_only_on_clear_evidence():
 
 
 def test_model_from_name_and_own_details(app, web):
-    assert model_from_name(["HONOR-Magic-V3"], "phone") == "HONOR Magic V3"
-    assert model_from_name(["C216"], "camera") == "C216" and model_from_name(["C216"], "laptop") is None
+    assert model_from_name(["PIXEL-Model-1"], "phone") == "PIXEL Model 1"
+    assert model_from_name(["C999"], "camera") == "C999" and model_from_name(["C999"], "laptop") is None
     assert model_from_name(["Vivo-phone", None, "Laptop-1"], "phone") is None
     assert windows_name("Windows 10 Home", 26300) == "Windows 11 Home"
     assert windows_name("Windows 10 Home", 19045) == "Windows 10 Home"
     app.state.collector.store.add_facts(CAM, "self", {"maker": "Maker One", "model": "L1", "os": "Windows 11 Home", "cpu": "CPU-1", "ram_gb": 16})
     p = web.get(f"/api/clients/{CAM}").json()["profile"]
     assert (p["maker"], p["model"]["value"], p["os"], p["os_exact"], p["hardware"]) == \
-        ("Maker One", "L1", "Windows 11 Home", True, "CPU-1, 16 GB memory")
+        ("Maker One", "L1", "Windows 11 Home", "self", "CPU-1, 16 GB memory")
 
 
 def test_network_chip_maker_is_not_shown_as_the_device_maker(web, tmp_path):
@@ -192,13 +193,17 @@ def test_scan_refuses_units_old_lists_and_parallel_runs(app, web, monkeypatch):
 
 def test_scan_result_is_shown(app, web, monkeypatch):
     sc, tried = app.state.scanner, []
-    monkeypatch.setattr(scan_mod, "PAUSE_S", 0)
+    monkeypatch.setattr(scan_mod, "AT_ONCE_GENTLE", 1)
+    monkeypatch.setattr(scan_mod, "AT_ONCE", 1)
+    monkeypatch.setattr(scan_mod, "port_detail", lambda ip, p: ["says hello"])
     monkeypatch.setattr(scan_mod, "_try_port", lambda ip, p: tried.append((ip, p)) or p == 554)
-    monkeypatch.setattr(scan_mod, "ping", lambda ip: None)
-    monkeypatch.setattr(scan_mod, "_ask", lambda ip: {"model": "M2"})
+    monkeypatch.setattr(scan_mod, "ping_ttl", lambda ip: None)
+    monkeypatch.setattr(scan_mod, "identify", lambda ip, ports: {"model": "M2", "details": [["Firmware", "1.2"]]})
     sc._run(CAM, "192.168.0.20")
     p = web.get(f"/api/clients/{CAM}").json()["profile"]
     assert [x["port"] for x in p["scan"]["ports"]] == [554] and p["model"] == {"value": "M2", "source": "scan"}
+    assert p["scan"]["ports"][0]["detail"] == ["says hello"] and p["scan"]["details"] == [["Firmware", "1.2"]]
+    assert 9100 not in scan_mod.PORTS  # printers print what arrives there
     assert len(tried) == len(scan_mod.PORTS) and {ip for ip, _ in tried} == {"192.168.0.20"}
     sc._last[CAM] = time.monotonic()
     assert "minute ago" in web.post(f"/api/clients/{CAM}/scan", json={}).json()["detail"]
@@ -207,11 +212,13 @@ def test_scan_result_is_shown(app, web, monkeypatch):
 def test_scan_all_goes_one_by_one_and_can_be_stopped(app, web, monkeypatch):
     col, sc, seen = app.state.collector, app.state.scanner, []
     col.last["clients"] += [client(PHONE, "192.168.0.21"), client("00:00:5E:00:53:30", "192.168.0.2"), client("00:00:5E:00:53:31", None)]
-    monkeypatch.setattr(scan_mod, "PAUSE_S", 0)
-    monkeypatch.setattr(scan_mod, "ping", lambda ip: 1.0)
-    monkeypatch.setattr(scan_mod, "_ask", lambda ip: {})
+    monkeypatch.setattr(scan_mod, "AT_ONCE_GENTLE", 1)
+    monkeypatch.setattr(scan_mod, "AT_ONCE", 1)
+    monkeypatch.setattr(scan_mod, "port_detail", lambda ip, p: ["says hello"])
+    monkeypatch.setattr(scan_mod, "ping_ttl", lambda ip: 64)
+    monkeypatch.setattr(scan_mod, "identify", lambda ip, ports: {})
     monkeypatch.setattr(scan_mod, "_try_port", lambda ip, p: seen.append(ip) or False)
-    monkeypatch.setattr(scan_mod.threading, "Thread", lambda target, args, **k: type("T", (), {"start": lambda self: target(*args)})())
+    monkeypatch.setattr(scan_mod, "_spawn", lambda work, what: work(what))
     assert web.post("/api/scan", json={}).status_code == 200
     n = len(scan_mod.PORTS)
     assert seen == ["192.168.0.20"] * n + ["192.168.0.21"] * n  # the mesh unit's address is left out
@@ -226,3 +233,35 @@ def test_scan_all_goes_one_by_one_and_can_be_stopped(app, web, monkeypatch):
     sc.batch["active"] = True
     assert web.post("/api/scan", json={}).status_code == 409
     assert "Another scan" in web.post(f"/api/clients/{CAM}/scan", json={}).json()["detail"]
+
+
+def test_answers_of_devices_are_read_and_damage_never_raises():
+    pair = lambda k, v: struct.pack("<HH", k, len(v) * 2) + v.encode("utf-16-le")  # noqa: E731
+    info = pair(1, "LAPTOP-1") + pair(2, "LAPTOP-1") + bytes(4)
+    ntlm = b"NTLMSSP\0" + struct.pack("<I", 2) + bytes(28) + struct.pack("<HHI", len(info), len(info), 56) + struct.pack("<BBH4s", 10, 0, 22631, b"") + info
+    assert probes.parse_ntlm(b"xx" + ntlm) == {"os": "Windows 11 or Server (build 22631)", "name": "LAPTOP-1", "details": [["Computer name", "LAPTOP-1"]]}
+    nb = bytes(56) + b"\x02" + b"LAPTOP-1".ljust(15) + b"\0\x04\0" + b"GROUP-1".ljust(15) + b"\0\x84\0"
+    assert probes.parse_netbios(nb)["details"] == [["Computer name", "LAPTOP-1"], ["Workgroup", "GROUP-1"]]
+    cam = b"<d:Scopes>onvif://www.onvif.org/name/Cam%201 onvif://www.onvif.org/hardware/M9</d:Scopes>"
+    assert (probes.parse_onvif(cam)["model"], probes.parse_onvif(cam)["name"]) == ("M9", "Cam 1")
+    tp = bytes(16) + b'{"result": {"device_model": "M8", "device_type": "CAMERA", "firmware_version": "1.0"}}'
+    assert probes.parse_tplink(tp)["model"] == "M8" and probes.parse_tplink(b"junk") == {}
+    ipp = b"\1\1\0\0\0\0\0\1\4" + b"\x41" + struct.pack("!H", 22) + b"printer-make-and-model" + struct.pack("!H", 4) + b"P-10" + b"\3"
+    assert probes.parse_ipp(ipp)["model"] == "P-10"
+    assert probes.parse_upnp("<manufacturer>A &amp; B</manufacturer><modelName>TV 1</modelName>") == {"maker": "A & B", "model": "TV 1"}
+    for f, d in ((probes.parse_ntlm, ntlm), (probes.parse_netbios, nb), (probes.parse_tplink, tp), (probes.parse_ipp, ipp)):
+        for i in range(len(d)):
+            f(d[:i])
+    assert probes.system_from_banner(["SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u3"]) == "Debian 12"
+    assert probes.describe_page({"body": "<title>Room A</title>", "server": "box", "status": 200}) == ['"Room A"', "server box", "answer 200"]
+
+
+def test_both_connections_of_a_device_count(app, web):
+    store, NEW = app.state.collector.store, "00:00:5E:00:53:12"
+    store.set_links({NEW: NEW, PHONE: NEW})
+    store.add_snapshot(time.time(), {"nodes": [], "clients": [client(NEW, "192.168.0.20", type="unknown"), client(PHONE, "192.168.0.21", type="laptop")]})
+    store.add_facts(NEW, "scan", {"ports": [{"port": 445, "what": "x", "detail": []}], "answered": True, "tried": 9}, replace=True)
+    store.add_facts(PHONE, "scan", {"ports": [], "answered": False, "tried": 9}, replace=True)
+    d = web.get(f"/api/clients/{NEW}").json()
+    assert [p["port"] for p in d["profile"]["scan"]["ports"]] == [445] and d["profile"]["scan"]["answered"]
+    assert d["type"] == d["profile"]["type"] == "laptop"

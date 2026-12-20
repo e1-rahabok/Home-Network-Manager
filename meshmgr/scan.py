@@ -1,7 +1,8 @@
-"""A light check of one device, or of all connected devices in turn, only when the person presses the button.
+"""An active scan of one device, or of all connected devices in turn, only when the person presses the button.
 
-It tries a short list of common ports one at a time with a pause between them, and asks the device once (mDNS)
-what it offers. Nothing here is called from a timer. Mesh units and the router are always refused.
+It tries about 1,100 TCP ports, then asks each open service and a few discovery protocols what the device is
+(see probes.py). No password is ever tried. Nothing here is called from a timer. Mesh units and the router are
+always refused, because heavy reads have frozen the router's web admin before.
 """
 from __future__ import annotations
 
@@ -10,26 +11,41 @@ import logging
 import socket
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlparse
 
-from .announce import mdns_question, parse_mdns
-from .ping import ping
+from .probes import family, identify, ping_ttl, port_detail, system_from_banner
 
 log = logging.getLogger(__name__)
-PORTS = {21: "File transfer (FTP)", 22: "Remote login (SSH)", 23: "Remote login (Telnet, not encrypted)", 53: "DNS",
-         80: "Web page", 139: "Windows file sharing", 443: "Secure web page", 445: "Windows file sharing",
-         554: "Camera stream (RTSP)", 631: "Printing (IPP)", 1883: "MQTT", 2020: "Camera control (ONVIF)",
-         3389: "Remote desktop", 5000: "Web or AirPlay service", 5900: "Screen sharing (VNC)", 7000: "AirPlay",
+KNOWN = {21: "File transfer (FTP)", 22: "Remote login (SSH)", 23: "Remote login (Telnet, not encrypted)", 25: "Mail",
+         53: "DNS", 80: "Web page", 88: "Apple or Windows sign-in (Kerberos)", 111: "Unix services", 135: "Windows services (RPC)",
+         139: "Windows file sharing (old)", 443: "Secure web page", 445: "Windows file sharing", 515: "Printing (LPD)",
+         548: "Apple file sharing", 554: "Camera stream (RTSP)", 631: "Printing (IPP)", 1883: "MQTT", 2020: "Camera control (ONVIF)",
+         2049: "File sharing (NFS)", 3306: "MySQL database", 3389: "Remote desktop", 5000: "Web or AirPlay service",
+         5040: "Windows device platform", 5353: "Local names", 5357: "Windows device discovery", 5432: "PostgreSQL database",
+         5555: "Android debugging", 5900: "Screen sharing (VNC)", 6379: "Redis database", 7000: "AirPlay", 7680: "Windows Update sharing",
          8008: "Google Cast", 8009: "Google Cast", 8080: "Web page", 8123: "Home Assistant", 8443: "Secure web page",
-         32400: "Plex", 62078: "iPhone or iPad sync"}
-PAUSE_S = 0.25
+         8554: "Camera stream (RTSP)", 8710: "Home Network Manager", 8800: "Tapo camera video", 32400: "Plex", 62078: "iPhone or iPad sync"}
+HIGH = (1080, 1400, 1433, 1521, 1723, 1843, 1900, 2000, 2121, 2222, 2323, 2375, 2869, 3000, 3001, 3128, 3478, 3689, 3702, 4000, 4070,
+        4443, 4444, 5001, 5060, 5061, 5222, 5228, 5229, 5230, 5556, 5601, 5672, 5800, 5901, 5985, 5986, 6000, 6001, 6443, 6466, 6467,
+        6666, 6667, 6668, 7001, 7070, 7100, 7443, 7676, 8000, 8001, 8002, 8081, 8082, 8083, 8086, 8088, 8089, 8090, 8096, 8180,
+        8181, 8200, 8291, 8333, 8444, 8500, 8728, 8888, 8889, 8989, 9000, 9001, 9080, 9090, 9091, 9200, 9443, 9999, 10000,
+        10001, 11434, 18789, 20002, 27017, 34567, 37777, 49152, 49153, 49154, 49155, 50000, 51827, 55443)
+# 9100-9107 are left out on purpose: printers print whatever arrives there.
+PORTS = sorted({*range(1, 1025), *KNOWN, *HIGH})
 TIMEOUT_S = 1.2
+AT_ONCE = 24
+AT_ONCE_GENTLE = 8  # cameras and smart-home devices have little memory
 COOLDOWN_S = 60
 FRESH_S = 5 * 60
 
 
 class Refused(Exception):
     pass
+
+
+def _spawn(work, what: list) -> None:
+    threading.Thread(target=work, args=(what,), name="scan", daemon=True).start()
 
 
 def _try_port(ip: str, port: int) -> bool:
@@ -40,24 +56,6 @@ def _try_port(ip: str, port: int) -> bool:
         return False
 
 
-def _ask(ip: str) -> dict:
-    facts: dict = {}
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-        s.settimeout(1.0)
-        end = time.monotonic() + 2
-        try:
-            s.sendto(mdns_question(), (ip, 5353))
-            while time.monotonic() < end:
-                data, (src, _) = s.recvfrom(9000)
-                if src == ip:
-                    got = parse_mdns(data)
-                    got["services"] = sorted({*facts.get("services", []), *got.get("services", [])})
-                    facts.update({k: v for k, v in got.items() if v})
-        except OSError:
-            pass
-    return facts
-
-
 class Scanner:
     def __init__(self, collector):
         self.col = collector
@@ -66,6 +64,7 @@ class Scanner:
         self._last: dict[str, float] = {}
         self.batch: dict | None = None  # progress of the last "scan all"
         self._cancel = threading.Event()
+        self.step = ""  # what the running scan is doing now
 
     def target(self, mac: str) -> str:
         """The address to check, or Refused with the reason."""
@@ -87,15 +86,26 @@ class Scanner:
             raise Refused("Only devices on the home network can be scanned.")
         return ip
 
-    def start(self, mac: str) -> None:
-        ip = self.target(mac)
+    def start(self, macs: list[str]) -> None:
+        """One device, on each of its connections in turn: cable and Wi-Fi can answer differently."""
+        todo = [(m, self.target(m)) for m in macs]
+        mac = macs[0]
         with self._lock:
             if self.running or (self.batch and self.batch["active"]):
                 raise Refused("Another scan is running. Only one device is scanned at a time.")
             if time.monotonic() - self._last.get(mac, -COOLDOWN_S) < COOLDOWN_S:
                 raise Refused("This device was scanned less than a minute ago.")
-            self.running, self._last[mac] = mac, time.monotonic()
-        threading.Thread(target=self._run, args=(mac, ip), name="scan", daemon=True).start()
+            self._cancel.clear()
+            self.running, self.step = mac, "Starting"
+            self._last.update({m: time.monotonic() for m in macs})
+        _spawn(self._run_one, todo)
+
+    def _run_one(self, todo: list[tuple[str, str]]) -> None:
+        for mac, ip in todo:
+            self.running = mac
+            if self._cancel.is_set() or not self._run(mac, ip):
+                break
+        self.running = None
 
     def start_all(self) -> None:
         """Every connected device, strictly one after the other."""
@@ -114,7 +124,7 @@ class Scanner:
             self._cancel.clear()
             self.batch = {"active": True, "total": len(macs), "done": 0, "skipped": 0, "stopped": False, "current": None,
                           "started": time.time(), "finished": None}
-        threading.Thread(target=self._run_all, args=(macs,), name="scan-all", daemon=True).start()
+        _spawn(self._run_all, macs)
 
     def cancel(self) -> None:
         self._cancel.set()
@@ -136,24 +146,49 @@ class Scanner:
         finally:
             b.update(active=False, current=None, finished=time.time(), stopped=self._cancel.is_set())
 
+    def _open_ports(self, ip: str, at_once: int) -> list[int]:
+        done = 0
+
+        def one(port: int) -> int | None:
+            nonlocal done
+            if self._cancel.is_set():
+                return None
+            hit = _try_port(ip, port)
+            done += 1
+            self.step = f"Trying ports: {done} of {len(PORTS)}"
+            return port if hit else None
+
+        with ThreadPoolExecutor(max_workers=at_once) as pool:
+            return [p for p in pool.map(one, PORTS) if p]
+
     def _run(self, mac: str, ip: str) -> bool:
         try:
+            t0 = time.monotonic()
+            kind = next((c.get("type") for c in (self.col.last or {}).get("clients", []) if c.get("mac") == mac), None)
+            ttl = ping_ttl(ip)
+            ports = self._open_ports(ip, AT_ONCE_GENTLE if kind in (None, "unknown", "camera", "iot", "printer") else AT_ONCE)
             found = []
-            awake = ping(ip) is not None  # Windows can't tell a closed port from a silent one in this time
-            for port, what in PORTS.items():
-                if self._cancel.is_set() and self.batch and self.batch["active"]:
-                    return False  # a half-finished result would mislead, so the old one stays
-                if _try_port(ip, port):
-                    found.append({"port": port, "what": what})
-                time.sleep(PAUSE_S)
-            facts = _ask(ip)
-            self.col.store.add_facts(mac, "scan", {**facts, "ports": found, "answered": awake or bool(found) or bool(facts),
-                                                   "tried": len(PORTS)}, replace=True)
+            for port in ports:
+                if self._cancel.is_set():
+                    break
+                self.step = f"Asking port {port} what it is"
+                found.append({"port": port, "what": KNOWN.get(port, "Unknown service"), "detail": port_detail(ip, port)})
+            self.step = "Asking the device what it is"
+            facts = identify(ip, ports) if not self._cancel.is_set() else {}
+            if self._cancel.is_set():
+                return False  # a half-finished result would mislead, so the old one stays
+            system = system_from_banner([t for p in found for t in p["detail"]])
+            if system:
+                facts.setdefault("os", system)
+            answered = ttl is not None or bool(found) or any(facts.values())
+            self.col.store.add_facts(mac, "scan", {**facts, "ports": found, "answered": answered, "tried": len(PORTS), "ip": ip,
+                                                   "ttl": ttl, "family": family(ttl), "seconds": round(time.monotonic() - t0)},
+                                     replace=True)
             self.col.store.add_event("client", "device_scanned", mac,
-                                     f"Scanned on request: {len(found)} of {len(PORTS)} common ports open")
+                                     f"Active scan on request: {len(found)} of {len(PORTS)} ports open")
             return True
         except Exception:  # noqa: BLE001
             log.exception("scan failed")
             return False
         finally:
-            self.running = None
+            self.running, self.step = None, ""

@@ -579,21 +579,28 @@ function profileCard(p, c, type) {
   const src = f => f ? `${esc(f.value)} <span class="muted">(${SOURCE[f.source] || esc(f.source)})</span>` : "", dash = '<span class="muted">not known</span>';
   const maker = p.chip_maker && p.chip_maker === p.maker ? `<span class="muted">not known, but its network chip is by ${esc(p.chip_maker)}</span>` : p.maker ? esc(p.maker) : p.private_mac ? '<span class="muted">hidden: the device uses a private address</span>'
     : S.status.makers.entries ? '<span class="muted">not in the maker list</span>' : '<span class="muted">waiting for the maker list, see <a href="#/settings">Settings</a></span>';
-  return `<div class="card"><h3><span>What is known</span>${c.new ? '<span class="pill meh">new</span>' : ""}</h3><div class="kv" style="margin-top:8px">
-    <span>Type</span><span>${esc(TYPE_LABEL[type] || type)}</span><span>Maker</span><span>${maker}</span>
-    <span>Model</span><span>${src(p.model) || dash}</span><span>System</span><span>${p.os ? `${esc(p.os)} <span class="muted">(${p.os_exact ? SOURCE.self : "best guess"})</span>` : dash}</span>
-    ${p.hardware ? `<span>Hardware</span><span>${esc(p.hardware)}</span>` : ""}
-    <span>Router name</span><span>${esc(c.name || "–")}</span>
-    ${p.dhcp_name && p.dhcp_name !== c.name ? `<span>Calls itself</span><span>${esc(p.dhcp_name)}</span>` : ""}${p.announced_name ? `<span>Announced name</span><span>${src(p.announced_name)}</span>` : ""}
-    ${p.vendor_class ? `<span>Network software</span><span>${src(p.vendor_class)}</span>` : ""}${p.software ? `<span>Software</span><span>${src(p.software)}</span>` : ""}
-    <span>Offers</span><span>${p.services.length ? esc(p.services.join(", ")) : '<span class="muted">nothing announced yet</span>'}</span>
-    <span>Read from router</span><span>${c.snapshot_ts ? fmtClock(c.snapshot_ts) : "–"}</span></div>
-    ${c.new ? '<div class="row" style="margin-top:8px"><button id="known">I know this device</button></div>' : ""}</div>`;
+  const s = p.scan || {}, first = Math.min(...c.links.map(l => l.first_seen).filter(Boolean)), L = p.labels;
+  const rows = [["Type", esc(TYPE_LABEL[type] || type)], ["Maker", maker], ["Model", src(p.model) || dash],
+    ["System", p.os ? `${esc(p.os)} <span class="muted">(${SOURCE[p.os_exact] || "best guess"})</span>` : dash],
+    ["Hardware", esc(p.hardware || "")], ["Service tag", p.service_tag ? `${esc(p.service_tag)} <span class="muted">(probably, from its name)</span>` : ""],
+    ["Network chip", p.chip_maker && p.chip_maker !== p.maker ? esc(p.chip_maker) : ""],
+    ["Owner", esc(L.owner || "")], ["Room", esc(L.room || "")], ["Purpose", esc(L.purpose || "")]];
+  const more = [["Router name", esc(c.name || "–")], ["Calls itself", p.dhcp_name && p.dhcp_name !== c.name ? esc(p.dhcp_name) : ""], ["Announced name", src(p.announced_name)],
+    ...(s.details || []).map(([k, v]) => [esc(k), esc(v)]), ["Network software", src(p.vendor_class)], ["Software", src(p.software)],
+    ["Answers ping like", s.family ? `${esc(s.family)} <span class="muted">(TTL ${esc(s.ttl)})</span>` : ""],
+    ["Offers", p.services.length ? esc(p.services.join(", ")) : '<span class="muted">nothing announced yet</span>'],
+    ["First seen", isFinite(first) ? fmtTime(first) : ""]];
+  const kv = r => `<div class="kv" style="margin-top:8px">${r.filter(x => x[1]).map(([k, v]) => `<span>${k}</span><span>${v}</span>`).join("")}</div>`;
+  return `<div class="card"><h3><span>Device</span>${c.new ? '<span class="pill meh">new</span>' : ""}</h3>${kv(rows)}
+    ${c.new ? '<div class="row" style="margin-top:8px"><button id="known">I know this device</button></div>' : ""}</div>
+    <div class="card"><h3>More about it</h3>${kv(more)}</div>`;
 }
 function scanResult(s) {
-  if (!s) return "Not scanned yet.";
-  const open = s.ports.map(p => `${p.port} ${esc(p.what)}`).join("<br>");
-  return `<b>${fmtTime(s.ts)}</b><br>${open || (s.answered ? `None of the ${s.tried} common ports is open.` : "No answer at all. It may be asleep, or it ignores scans.")}`;
+  if (!s) return "Not scanned yet. Scan it to learn more about this device.";
+  const rows = s.ports.map(p => `<tr><td>${p.port}</td><td>${esc(p.what)}</td><td>${(p.detail || []).map(esc).join(" · ") || '<span class="muted">says nothing about itself</span>'}</td></tr>`).join("");
+  return `<div class="note"><b>${fmtTime(s.ts)}</b>: ${s.ports.length} of ${s.tried} ports open${s.seconds ? `, took ${fmtDur(s.seconds)}` : ""}${s.tried < 100 ? ". This is an old, smaller scan. Scan again for the full result" : ""}.</div>`
+    + (rows ? `<table><thead><tr><th>Port</th><th>Service</th><th>What it says</th></tr></thead><tbody>${rows}</tbody></table>`
+      : `<div class="note">${s.answered ? "The device is awake but has no open port. That is normal for phones and for computers with a firewall." : "No answer at all. It may be asleep, or it ignores scans."}</div>`);
 }
 
 function clientCols(withNode = true, withProfile = false) {
@@ -641,8 +648,8 @@ async function pageClients() {
   const b = S.status.scan, busy = b?.active, nameOf = m => { const r = all.find(r => r.mac === m); return r?.name || m || "…"; };
   $("#allBtn").textContent = busy ? "Stop scan" : "Scan all devices";
   if (busy) S.scanAllError = null;
-  $("#allMsg").textContent = S.scanAllError || (busy ? `Scanning ${nameOf(b.current)}: ${b.done + b.skipped + 1} of ${b.total}, one at a time`
-    : b ? `${b.stopped ? "Stopped" : "Finished"} ${fmtClock(b.finished)}: ${b.done} scanned${b.skipped ? `, ${b.skipped} skipped` : ""}` : "Light scan of every connected device, one at a time. Router and mesh units are left out. Runs only when you press it.");
+  $("#allMsg").textContent = S.scanAllError || (busy ? `Scanning ${nameOf(b.current)}: ${b.done + b.skipped + 1} of ${b.total}. ${b.step || ""}`
+    : b ? `${b.stopped ? "Stopped" : "Finished"} ${fmtClock(b.finished)}: ${b.done} scanned${b.skipped ? `, ${b.skipped} skipped` : ""}` : "Active scan of every connected device, one after the other. Can take 15 to 40 minutes. Router and mesh units are left out. Runs only when you press it.");
   $("#allBtn").onclick = async () => {
     const r = await fetch(busy ? "/api/scan/stop" : "/api/scan", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
     S.scanAllError = r.ok ? null : (await r.json()).detail; render(true);
@@ -654,11 +661,13 @@ async function pageClients() {
 async function pageClient(mac) {
   let c;
   try { c = await api(`/api/clients/${encodeURIComponent(mac)}?minutes=${minutes()}`); } catch { setPage(`<div class="muted">Unknown device.</div>`, "client-none"); return; }
+  if (S.scanMac !== mac) { S.scanMac = mac; S.scanError = null; }
   const links = c.links, name = c.custom_name || c.name || mac, type = c.custom_type || c.type, up = links.filter(l => l.online);
   const fresh = setPage(`<div class="row"><a href="#/clients">← All devices</a></div><h2>${svgIcon(type)} <span id="cname"></span> <span id="cpill"></span></h2>
-    <div class="grid" id="clinks"></div>
-    <div style="margin-top:12px"><div class="card"><h3>Light scan</h3><div class="note">Tries about 20 common ports on this device, one at a time, and asks it once what it offers. Takes under a minute. It never runs by itself.</div>
-      <div class="row"><button id="scanBtn">Scan this device</button></div><div class="note" id="scanOut"></div></div></div>
+    <div class="grid" id="cabout"></div>
+    <div style="margin-top:12px"><div class="card"><h3>Active scan</h3><div class="note">Tries about 1,100 ports, then asks every open service and the device itself for its model, system, names and versions. Takes 1 to 4 minutes per connection. No password is tried, and it only runs when you press it.</div>
+      <div class="row"><button id="scanBtn">Scan this device</button><span class="note" id="scanMsg" style="margin:0"></span></div><div id="scanOut"></div></div></div>
+    <h2>Network</h2><div class="grid" id="clinks"></div>
     <h2>Where it was connected</h2><div class="card" id="tls"></div>
     <h2>History</h2><div class="charts">${chartCard("x-sig", "Wi-Fi signal", "dBm")}${chartCard("x-rate", "Link rate", "Mbps")}${chartCard("x-tr", "Traffic", "Mbps")}${chartCard("x-rt", "Retransmissions (cumulative)", "packets")}</div>
     <h2>Name, icon and connections</h2><div class="grid"><div class="card"><h3>Name and icon</h3><div class="note">Your own label for this device. Stored on this server only.</div>
@@ -683,11 +692,17 @@ async function pageClient(mac) {
     <span>Traffic now</span><span>↓ ${fmtKbps(v.down_kbps)} ↑ ${fmtKbps(v.up_kbps)}</span>
     <span>Since connect</span><span>↓ ${fmtBytes(v.tx_bytes)} ↑ ${fmtBytes(v.rx_bytes)}</span>
     <span>Connected for</span><span>${fmtDur(v.connected_s)}</span>
-    <span>First / last seen</span><span>${fmtTime(l.first_seen)} / ${on ? "now" : fmtTime(l.last_seen)}</span></div></div>`; }).join("")
-    + profileCard(c.profile, c, type);
+    <span>First / last seen</span><span>${fmtTime(l.first_seen)} / ${on ? "now" : fmtTime(l.last_seen)}</span></div></div>`; }).join("");
+  $("#cabout").innerHTML = profileCard(c.profile, c, type);
   if ($("#known")) $("#known").onclick = async () => { await post(`/api/clients/${encodeURIComponent(links[0].mac)}/accept`); render(true); };
-  $("#scanBtn").disabled = c.scanning || !up.length; $("#scanBtn").textContent = c.scanning ? "Scanning…" : "Scan this device";
-  if (!S.scanError) $("#scanOut").innerHTML = c.scanning ? "Checking one port at a time…" : up.length || c.profile.scan ? scanResult(c.profile.scan) : "The device has to be connected.";
+  $("#scanBtn").disabled = !c.scanning && !up.length; $("#scanBtn").textContent = c.scanning ? "Stop scan" : "Scan this device";
+  if (c.scanning) S.scanError = null;
+  $("#scanMsg").textContent = S.scanError || (c.scanning ? c.scan_step : up.length ? "" : "The device has to be connected.");
+  $("#scanOut").innerHTML = scanResult(c.profile.scan);
+  $("#scanBtn").onclick = async () => {
+    const r = await fetch(c.scanning ? "/api/scan/stop" : `/api/clients/${encodeURIComponent(links[0].mac)}/scan`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    S.scanError = r.ok ? null : (await r.json()).detail; render(true);
+  };
   if (c.scanning) { clearTimeout(S.scanTimer); S.scanTimer = setTimeout(() => { if (parseHash()[0] === "client") render(true); }, 2000); }
   if (fresh) {
     const again = () => { $("#page").dataset.key = ""; render(true); }, path = `/api/clients/${encodeURIComponent(links[0].mac)}`;
@@ -696,12 +711,6 @@ async function pageClient(mac) {
     $("#eReset").onclick = async () => { await post(path, { name: "", type: "" }); again(); };
     for (const [id, k] of [["lOwner", "owner"], ["lRoom", "room"], ["lPurpose", "purpose"]]) $("#" + id).value = c.profile.labels[k] || "";
     $("#lSave").onclick = async () => { try { await post(path + "/labels", { owner: $("#lOwner").value, room: $("#lRoom").value, purpose: $("#lPurpose").value }); $("#lMsg").textContent = "Saved."; } catch { $("#lMsg").textContent = "Could not save. Check data/devices.json on the server."; } };
-    S.scanError = false;
-    $("#scanBtn").onclick = async () => {
-      const r = await fetch(path + "/scan", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
-      S.scanError = !r.ok; if (!r.ok) { $("#scanOut").textContent = (await r.json()).detail; return; }
-      render(true);
-    };
     const others = groupDevices(await api("/api/clients?minutes=1")).filter(o => o.device !== c.device).sort((a, b) => (a.name || "~").localeCompare(b.name || "~"));
     $("#jWith").innerHTML = `<option value="">Choose an entry…</option>` + others.map(o => `<option value="${esc(o.mac)}">${esc(o.name || "(no name)")} · ${esc(linkName(o))} · ${esc(o.ip || o.mac)}</option>`).join("");
     $("#jBtn").onclick = async () => { if (!$("#jWith").value) { $("#jMsg").textContent = "Choose an entry first."; return; } await post(path + "/join", { with: $("#jWith").value }); again(); };
