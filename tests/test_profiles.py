@@ -1,3 +1,4 @@
+import os
 import struct
 import time
 
@@ -94,6 +95,16 @@ def test_makers_longest_prefix_wins_and_private_addresses_have_none(tmp_path):
     (tmp_path / "makers.txt").write_text(text)
     m = Makers(tmp_path / "makers.txt")
     assert (m.lookup(CAM), m.lookup("00:00:5E:11:22:33"), m.lookup(PHONE)) == ("Maker Two", "Maker One", None)
+
+
+def test_maker_list_is_fetched_when_missing_or_a_month_old(tmp_path):
+    f = tmp_path / "makers.txt"
+    assert Makers(f).due()
+    f.write_text("00:00:5E\tShort\tMaker One\n")
+    assert not Makers(f).due()
+    old = time.time() - 31 * 86400
+    os.utime(f, (old, old))
+    assert Makers(f).due()
 
 
 def test_new_device_alert_rules():

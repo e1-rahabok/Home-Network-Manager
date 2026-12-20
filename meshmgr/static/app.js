@@ -578,7 +578,7 @@ const SOURCE = { mDNS: "announced by the device", SSDP: "announced by the device
 function profileCard(p, c, type) {
   const src = f => f ? `${esc(f.value)} <span class="muted">(${SOURCE[f.source] || esc(f.source)})</span>` : "", dash = '<span class="muted">not known</span>';
   const maker = p.maker ? esc(p.maker) : p.private_mac ? '<span class="muted">hidden: the device uses a private address</span>'
-    : S.status.makers.entries ? '<span class="muted">not in the maker list</span>' : '<span class="muted">needs the maker list, see <a href="#/settings">Settings</a></span>';
+    : S.status.makers.entries ? '<span class="muted">not in the maker list</span>' : '<span class="muted">waiting for the maker list, see <a href="#/settings">Settings</a></span>';
   return `<div class="card"><h3><span>What is known</span>${c.new ? '<span class="pill meh">new</span>' : ""}</h3><div class="kv" style="margin-top:8px">
     <span>Type</span><span>${esc(TYPE_LABEL[type] || type)}</span><span>Maker</span><span>${maker}</span>
     <span>Model</span><span>${src(p.model) || dash}</span><span>System</span><span>${p.os ? `${esc(p.os)} <span class="muted">(best guess)</span>` : dash}</span>
@@ -839,12 +839,12 @@ async function pageSettings() {
       <div class="note">Change these with the .env file next to the program (see .env.example) and restart it.</div>
       <div class="row"><button id="sPause">Pause router polling 30 min</button><button id="sResume">Resume</button></div></div>
     <div class="card"><h3>Live view</h3><div class="note">Live streams ping results every second and router data every 10 seconds while a page with Live selected is open. It returns to normal polling 15 seconds after you leave Live.</div></div></div>
-    <h2>Device details</h2><div class="card"><div class="note" id="mkInfo"></div><div class="row"><button id="mkBtn">Download maker list</button><span class="muted" id="mkMsg"></span></div></div>
+    <h2>Device details</h2><div class="card"><div class="note" id="mkInfo"></div><div class="row"><button id="mkBtn">Update now</button><span class="muted" id="mkMsg"></span></div></div>
     <h2>Phones</h2><div class="card"><div id="phones"></div><div class="row" id="pairrow"></div></div>
     <h2>Device names and icons</h2><div class="note">Set your own name and icon for any device. Leave the name empty to use the router's name.</div><table id="ov"></table>`, "settings");
   if (fresh) { $("#sPause").onclick = () => post("/api/pause?minutes=30").then(() => render(true)); $("#sResume").onclick = () => post("/api/resume").then(() => render(true)); }
   const mk = S.status.makers, heard = S.status.listening;
-  $("#mkInfo").innerHTML = `${mk.entries ? `Maker list: ${mk.entries.toLocaleString()} entries, downloaded ${fmtTime(mk.updated)}.` : "The maker of each device is looked up in a public list (about 3 MB from wireshark.org). It is fetched only when you press the button, and no address from your home is sent."}<br>
+  $("#mkInfo").innerHTML = `${mk.entries ? `Maker list: ${mk.entries.toLocaleString()} entries, downloaded ${fmtTime(mk.updated)}. Updates by itself once a month.` : "The maker list (about 3 MB from wireshark.org) has not arrived yet. It downloads by itself and is tried again every hour."} No address from your home is sent.<br>
     Listening for what devices announce: ${heard.length ? esc(heard.join(", ")) : "not active"}. Nothing is sent to them.`;
   if (fresh) $("#mkBtn").onclick = async () => { $("#mkBtn").disabled = true; $("#mkMsg").textContent = "Downloading…";
     try { await post("/api/makers/update", {}); $("#mkMsg").textContent = "Done."; render(true); } catch { $("#mkMsg").textContent = "Could not download it. This works only on the computer that runs the server, with Internet."; } $("#mkBtn").disabled = false; };
