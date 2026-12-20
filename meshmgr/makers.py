@@ -20,8 +20,8 @@ URL = "https://www.wireshark.org/download/automated/data/manuf"
 MAX_BYTES = 20_000_000
 MAX_AGE_S = 30 * 86400
 RETRY_S = 3600
-MIN_ENTRIES = 10_000  # fewer than this is an error page or a cut-off file
-_LINE = re.compile(r"^([0-9A-Fa-f:]+)(?:/(\d+))?\t+([^\t]+)(?:\t+(.*))?$")
+MIN_ENTRIES = 30_000  # fewer than this is an error page or a cut-off file
+_LINE = re.compile(r"^([0-9A-Fa-f:]+)(?:/(\d+))?[ ]*\t+([^\t]+)(?:\t+(.*))?$")
 
 
 def parse(text: str) -> dict[str, str]:
