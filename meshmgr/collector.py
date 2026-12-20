@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 
 from . import events as ev
 from .config import Settings
+from .logs import parse_log, utc_offset
 from .links import lan_address, own_cable_speeds
 from .own import own_details
 from .parse import OBJECTS, normalise
@@ -23,6 +24,7 @@ WRONG_PASSWORD_BACKOFF_S = 30 * 60
 LIVE_ROUTER_S = 10
 LIVE_PING_S = 1
 NORMAL_PING_S = 15
+LOG_EVERY_S = 300  # the router keeps its log for hours, so there is no need to fetch it every minute
 MONITOR_GAP_S = 90  # no pings for this long means this computer slept, not that the mesh was down
 
 
@@ -41,6 +43,9 @@ class Collector:
         if self.last:
             self.mark_devices(self.last)
         self.own = own_details()
+        self.log_tried = 0.0
+        self.log_read: float | None = store.get_kv("router_log_read")
+        self.log_error: str | None = None
         self.status = "starting"
         self.paused_until = 0.0
         self.blocked_until = 0.0
@@ -230,6 +235,20 @@ class Collector:
             return None
         return next((c["mac"] for c in self.last.get("clients", []) if c.get("ip") == ip and c.get("mac")), None)
 
+    def _read_log(self, raw: dict, ts: float) -> None:
+        """Copy new System Log lines. A failure here never spoils the poll it is part of."""
+        if ts - self.log_tried < LOG_EVERY_S:
+            return
+        self.log_tried = ts
+        try:
+            self.store.add_router_log(parse_log(self.router.read_log(), ts, utc_offset(raw)))
+        except Exception as exc:  # noqa: BLE001
+            log.warning("router log not read: %s", exc)
+            self.log_error = exc.__class__.__name__
+            return
+        self.log_read, self.log_error = ts, None
+        self.store.set_kv("router_log_read", ts)
+
     def poll_once(self) -> None:
         ts = time.time()
         t0 = time.monotonic()
@@ -269,6 +288,7 @@ class Collector:
 
         try:
             raw = self.router.read_many(OBJECTS)
+            self._read_log(raw, ts)
         finally:
             self.router.logout()
 

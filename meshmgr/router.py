@@ -149,6 +149,17 @@ class HB710:
         rows = data if isinstance(data, list) else [data]
         return [r for r in rows if isinstance(r, dict)]
 
+    def read_log(self) -> str:
+        """The System Log as text, loaded the way the web admin's own log page does. Both paths are fixed, plain GETs."""
+        if self.client is None:
+            raise RuntimeError("not logged in")
+        base = self.url.rstrip("/")
+        self.client._request(f"{base}/main/log.htm", method="GET")
+        code, body = self.client._request(f"{base}/cgi/log", method="GET")
+        if code != 200:
+            raise ConnectionError(f"the router answered {code} for its log")
+        return body if re.search(r"^\d{4}-\d\d-\d\d ", body, re.M) else self.client._encryption.aes_decrypt(body)
+
     def read_many(self, wanted: dict[str, str]) -> dict[str, list[dict] | None | dict]:
         """Read several objects; a failure on one object is recorded, not raised."""
         out: dict = {}

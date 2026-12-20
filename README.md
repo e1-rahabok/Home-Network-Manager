@@ -29,6 +29,11 @@ Pages:
 - **Wi-Fi & radios**: channel, width, airtime used and noise per node and band; SSIDs; weak-signal devices
 - **Traffic**: WAN throughput, per-node throughput, top devices by data
 - **Events**: node drops/rejoins, backhaul and parent changes, firmware changes, device connects, roams and band changes
+- **Logs**: the router's System Log (read every 5 minutes) and this server's events in one list, with counts of errors,
+  warnings and info, a chart, filters by time, device, source and text, and one view per device. It flags what looks
+  suspicious: failed admin sign-ins, address conflicts, devices that keep moving, dropping off or asking for an address,
+  and devices not in the device list. The HB710 was only seen to log address requests, its firewall starting and its
+  Internet address, so Wi-Fi joins and web admin sign-ins can't be checked from its log
 - **Cable alerts**: a unit that falls back from cable to Wi-Fi, or whose wired speed drops. The router is
   read once a minute, so a drop shorter than that can be missed
 - **Firmware**: versions per node, mismatch, auto-upgrade attempts, version history
@@ -42,7 +47,7 @@ pings every 15 s and reads the router every 60 s.
 ## Safety
 
 - **Read-only.** Every request to the router goes through a guard that only allows reads
-  (`go`, `gl`, `gs`) and logout. Settings changes, reboots and firmware upgrades are refused
+  (`go`, `gl`, `gs`) and logout, plus two fixed page reads for the System Log. Settings changes, reboots and firmware upgrades are refused
   in code before anything is sent (`meshmgr/router.py`, tested in `tests/`).
 - **Only vetted objects.** The server reads only router objects that have been checked on a live
   HB710 (`SAFE_OBJECTS` in `meshmgr/parse.py`). Reading the legacy `WIFI_RADIO_STATS` object made the

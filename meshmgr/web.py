@@ -17,6 +17,7 @@ from .collector import Collector
 from .config import Settings
 from .devices import RULES
 from .listen import Listener
+from . import logs as lg
 from .makers import Makers
 from .notify import Notifier, wanted
 from .profiles import Labels, profile
@@ -313,6 +314,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         sev = [x for x in (severity or "").split(",") if x] or None
         return store.events(limit=min(limit, 5000), since=since(minutes) if minutes else None,
                             severity=sev, kind=kind, subject=subject)
+
+    @app.get("/api/logs")
+    def logs(minutes: float = 1440, device: str | None = None, source: str | None = None, level: str | None = None,
+             q: str = "", limit: int = 300):
+        start, now = since(minutes), time.time()
+        names = lg.Names(store.clients(), (col.last or {}).get("nodes", []), set(store.new_devices()))
+        entries = lg.merge(store.events_since(start), store.router_log(start), names)
+        findings = lg.flag(entries, names)
+        out = lg.view(entries, findings, start, now, device, source, level, q, max(1, min(limit, 5000)))
+        return {**out, "router_read": col.log_read, "router_error": col.log_error}
 
     @app.get("/api/firmware")
     def firmware():

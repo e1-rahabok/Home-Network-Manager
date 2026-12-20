@@ -46,6 +46,10 @@ CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, severity TEXT, kind TEXT, subject TEXT, message TEXT
 );
 CREATE INDEX IF NOT EXISTS events_ts ON events(ts);
+CREATE TABLE IF NOT EXISTS router_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, clock INTEGER, severity INTEGER, module TEXT, message TEXT, mac TEXT,
+  raw TEXT, n INTEGER, UNIQUE (ts, raw, n)
+);
 CREATE TABLE IF NOT EXISTS raw_snapshots (ts REAL PRIMARY KEY, body TEXT);
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
 """
@@ -149,6 +153,11 @@ class Store:
     def add_event(self, severity, kind, subject, message, ts=None):
         self._exec("INSERT INTO events (ts,severity,kind,subject,message) VALUES (?,?,?,?,?)",
                    (ts or time.time(), severity, kind, subject, message))
+
+    def add_router_log(self, rows: list[dict]):
+        """Lines already stored are left alone, so the whole log can be handed over each time."""
+        self._many("INSERT OR IGNORE INTO router_log (ts, clock, severity, module, message, mac, raw, n) VALUES "
+                   "(:ts, :clock, :severity, :module, :message, :mac, :raw, :n)", rows)
 
     def add_raw(self, ts, raw):
         self._exec("INSERT OR REPLACE INTO raw_snapshots VALUES (?,?)", (ts, json.dumps(raw)))
@@ -274,6 +283,12 @@ class Store:
         sql += " ORDER BY ts DESC LIMIT ?"; args.append(limit)
         return self._query(sql, args)
 
+    def router_log(self, since: float):
+        return self._query("SELECT * FROM router_log WHERE ts >= ? ORDER BY ts, id", (since,))
+
+    def events_since(self, since: float):
+        return self._query("SELECT * FROM events WHERE ts >= ? ORDER BY ts, id", (since,))
+
     def max_event_id(self) -> int:
         return self._query("SELECT COALESCE(MAX(id), 0) m FROM events")[0]["m"]
 
@@ -290,5 +305,5 @@ class Store:
 
     def prune(self, keep_days=90, keep_live_days=2):
         cutoff = time.time() - keep_days * 86400
-        for t in ("node_samples", "ping_samples", "polls", "client_samples", "radio_samples", "events"):
+        for t in ("node_samples", "ping_samples", "polls", "client_samples", "radio_samples", "events", "router_log"):
             self._exec(f"DELETE FROM {t} WHERE ts < ?", (cutoff,))

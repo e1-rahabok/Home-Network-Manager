@@ -53,6 +53,9 @@ h2:first-child { margin-top:4px; }
 .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px 14px; }
 .card h3 { margin:0 0 2px; font-size:15px; display:flex; justify-content:space-between; gap:8px; align-items:center; }
 .kpi .v { font-size:24px; font-weight:650; margin-top:2px; } .kpi .l { color:var(--muted); font-size:12px; } .kpi .s { color:var(--muted); font-size:12px; }
+button.kpi { text-align:left; } button.kpi.on { border-color:var(--accent); box-shadow:inset 0 0 0 1px var(--accent); }
+.lv.error { fill:var(--crit); background:var(--crit); } .lv.warning { fill:var(--warn); background:var(--warn); } .lv.info { fill:var(--v0); background:var(--v0); }
+.legend i.lv { height:10px; border-radius:2px; }
 .sub { color:var(--muted); font-size:12px; margin-bottom:8px; }
 .kv { display:grid; grid-template-columns:auto 1fr; gap:3px 14px; font-size:13px; }
 .kv > span:nth-child(odd) { color:var(--muted); }
