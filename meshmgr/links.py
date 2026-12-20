@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import ctypes
 import os
+import socket
 from pathlib import Path
+from urllib.parse import urlparse
 
 AUTO_TYPES = {"laptop", "computer"}
 
@@ -29,6 +31,18 @@ def device_ids(rows: list[dict], manual: dict[str, str]) -> dict[str, str]:
                 ids[wired[0]["mac"]] = ids[wifi[0]["mac"]] = min(wired[0]["mac"], wifi[0]["mac"])
                 break
     return ids
+
+
+def lan_address(router_url: str) -> str | None:
+    """This computer's address on the router's network. Opening a UDP socket sends nothing."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect((urlparse(router_url).hostname or "192.168.0.1", 9))
+        return s.getsockname()[0]
+    except OSError:
+        return None
+    finally:
+        s.close()
 
 
 class _IfRow(ctypes.Structure):  # MIB_IFROW

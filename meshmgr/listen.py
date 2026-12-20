@@ -11,26 +11,14 @@ import select
 import socket
 import threading
 import time
-from urllib.parse import urlparse
 
 from .announce import parse_dhcp, parse_mdns, parse_ssdp
+from .links import lan_address
 
 log = logging.getLogger(__name__)
 RECHECK_S = 60        # this computer's address changes when it moves between cable and Wi-Fi
 FRESH_S = 5 * 60      # an IP-to-device match older than this may be wrong, so it is not used
 MAX_WAITING = 200
-
-
-def lan_address(router_url: str) -> str | None:
-    """This computer's address on the router's network. Opening a UDP socket sends nothing."""
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        s.connect((urlparse(router_url).hostname or "192.168.0.1", 9))
-        return s.getsockname()[0]
-    except OSError:
-        return None
-    finally:
-        s.close()
 
 
 def _open(kind: str, me: str) -> socket.socket:

@@ -9,7 +9,8 @@ from urllib.parse import urlparse
 
 from . import events as ev
 from .config import Settings
-from .links import own_cable_speeds
+from .links import lan_address, own_cable_speeds
+from .own import own_details
 from .parse import OBJECTS, normalise
 from .ping import ping_all
 from .profiles import newcomers
@@ -39,6 +40,7 @@ class Collector:
         self.unstable = {n.get("name") for n in (self.last or {}).get("nodes", []) if n.get("unstable_changes")}
         if self.last:
             self.mark_devices(self.last)
+        self.own = own_details()
         self.status = "starting"
         self.paused_until = 0.0
         self.blocked_until = 0.0
@@ -290,7 +292,10 @@ class Collector:
             self.store.add_event(severity, kind, subject, message, ts)
             if kind == "new_device":
                 self.store.add_new_device(subject, ts)
+        me = lan_address(self.s.router_url) if self.own else None
         for c in snap["clients"]:
+            if me and c.get("ip") == me and c.get("mac"):
+                self.store.add_facts(c["mac"], "self", self.own)
             if c.get("mac") and c.get("vendor_class"):
                 self.store.add_facts(c["mac"], "router", {"vendor_class": str(c["vendor_class"])[:80]})
         self.mark_devices(snap)
