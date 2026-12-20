@@ -442,7 +442,7 @@ function renderStatus() {
 const parseHash = () => { const h = location.hash.replace(/^#\/?/, "").split("/"); return [h[0] || "overview", decodeURIComponent(h[1] || "")]; };
 
 async function render(full) {
-  if (S.renderBusy) return;
+  if (S.renderBusy) { S.renderAgain ||= !!full; return; }  // such as a menu click while a page still loads
   S.renderBusy = true; S.lastRender = Date.now();
   try {
     if (full || !isLive()) S.status = await api("/api/status");
@@ -452,7 +452,7 @@ async function render(full) {
     if (full || S.page !== page + arg) { $("#title").textContent = p.title; S.page = page + arg; }
     await p.render(arg, full);
   } catch (e) { $("#status").innerHTML = `<span class="bad">Cannot reach the server: ${esc(e.message)}</span>`; }
-  finally { S.renderBusy = false; }
+  finally { S.renderBusy = false; if (S.renderAgain) { S.renderAgain = false; render(true); } }
 }
 
 // Keep scroll and focused inputs intact on refresh: only rebuild when needed.
