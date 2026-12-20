@@ -43,6 +43,7 @@ const ICONS = {
   radio: '<path d="M5 12a7 7 0 0 1 14 0M8 12a4 4 0 0 1 8 0"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><path d="M12 13.5V21"/>',
   traffic: '<path d="M7 20V8M3 12l4-4 4 4M17 4v12M13 12l4 4 4-4"/>',
   events: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 8 3 8H3s3-1 3-8M10 20a2 2 0 0 0 4 0"/>',
+  logs: '<path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4M9 12h7M9 15.5h7M9 8.5h3"/>',
   firmware: '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M12 8v6M9 11l3 3 3-3M8 17h8"/>',
   diag: '<path d="M3 12h4l2-6 4 12 2-6h6"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>',
@@ -144,6 +145,7 @@ const snap = () => { const s = S.status?.snapshot || { nodes: [] };
   if (!s.clients) s.clients = (s.nodes || []).flatMap(n => (n.client_list || []).map(c => ({ node: n.name, ...c })));
   return s; };
 const nodeByName = name => snap().nodes.find(n => n.name === name);
+const nodeByMac = mac => snap().nodes.find(n => n.mac === mac);
 const nodeLink = n => `<a href="#/node/${encodeURIComponent(n.mac || n.key)}">${esc(n.name)}</a>`;
 const clientLink = c => `<a href="#/client/${encodeURIComponent(c.mac)}">${esc(c.name || c.mac)}</a>`;
 
@@ -417,6 +419,7 @@ const PAGES = {
   wifi: { title: "Wi-Fi & radios", icon: "radio", render: pageWifi },
   traffic: { title: "Traffic", icon: "traffic", render: pageTraffic },
   events: { title: "Events", icon: "events", render: pageEvents },
+  logs: { title: "Logs", icon: "logs", render: pageLogs },
   firmware: { title: "Firmware", icon: "firmware", render: pageFirmware },
   diagnostics: { title: "Diagnostics", icon: "diag", render: pageDiagnostics },
   settings: { title: "Settings", icon: "settings", render: pageSettings },
@@ -537,7 +540,7 @@ async function pageNode(key) {
   const fresh = setPage(`<div class="row"><a href="#/nodes">← All nodes</a></div><h2>${svgIcon("router")} ${esc(n.name)}</h2>
     <div class="grid"><div class="card" id="ninfo"></div><div class="card" id="nradios"></div></div>
     <h2>History</h2><div class="charts">${chartCard("d-rate", "Backhaul link rate", "Mbps")}${chartCard("d-sig", "Backhaul signal", "dBm")}${chartCard("d-tr", "Traffic through this node", "Mbps")}${chartCard("d-cl", "Connected devices", "devices")}${chartCard("d-cpu", "CPU and memory", "%")}${chartCard("d-radio", "Channel airtime used per band", "%")}${chartCard("d-ping", "Ping from this server", "ms")}</div>
-    <h2>Connected devices</h2><table id="ncl"></table><h2>Events</h2><table><tbody id="nev"></tbody></table>`, "node" + key);
+    <h2>Connected devices</h2><table id="ncl"></table><h2>Events ${logLink(n.mac, "unit")}</h2><table><tbody id="nev"></tbody></table>`, "node" + key);
   const p = S.status.ping?.[n.ip];
   $("#ninfo").innerHTML = `<h3>Details ${onlinePill(n)}</h3><div class="kv" style="margin-top:8px">
     <span>Role</span><span>${n.role === "main" ? "Main router (EasyMesh controller)" : "Satellite (agent)"}</span>
@@ -677,7 +680,7 @@ async function pageClient(mac) {
       <div class="row"><select id="jWith" style="flex:1;min-width:0"></select><button id="jBtn">Join</button>${links.length > 1 ? '<button id="jSplit">Show separately</button>' : ""}</div><div class="note" id="jMsg"></div></div></div>
     <h2>Your notes</h2><div class="grid"><div class="card"><h3>Owner, room and purpose</h3><div class="note">Kept in data/devices.json on this server only.</div>
       <div class="row"><input id="lOwner" placeholder="Owner" style="flex:1;min-width:80px"><input id="lRoom" placeholder="Room" style="flex:1;min-width:80px"><input id="lPurpose" placeholder="Purpose" style="flex:1;min-width:80px"><button id="lSave">Save</button></div><div class="note" id="lMsg"></div></div></div>
-    <h2>Events</h2><table><tbody id="cev"></tbody></table>`, "client" + c.device + links.length);
+    <h2>Events ${logLink(c.device, "device")}</h2><table><tbody id="cev"></tbody></table>`, "client" + c.device + links.length);
   $("#cname").textContent = name;
   $("#cpill").innerHTML = up.length > 1 ? `<span class="pill good">${up.length} connections</span>` : up.length ? '<span class="pill good">connected</span>' : '<span class="pill unk">offline</span>';
   // When it last changed unit or band, so a move between two page views is not mistaken for an error.
@@ -803,6 +806,73 @@ async function pageEvents(_, full) {
   };
   if (fresh) ["sc", "sw", "si", "sl", "eq"].forEach(id => $("#" + id).oninput = load);
   await load();
+}
+
+const logLink = (key, what) => `<a href="#/logs/${encodeURIComponent(key)}" style="font-weight:400;font-size:13px">all logs of this ${what}</a>`;
+const LEVELS = [["error", "Errors", "bad"], ["warning", "Warnings", "meh"], ["info", "Info", "unk"]];
+const L = { level: "", source: "", q: "" };  // filters, kept while you look at other pages
+async function pageLogs(device) {
+  const fresh = setPage(`<div class="tools"><select id="lDev" aria-label="Device"></select>
+      <select id="lSrc" aria-label="Source"><option value="">Router and monitor</option><option value="router">Router's System Log</option><option value="monitor">This monitor's events</option></select>
+      <input id="lq" placeholder="Search the logs" style="min-width:220px"><button id="lClear">Clear filters</button></div>
+    <div class="kpis" id="lk"></div>
+    <div class="card chart-card" style="margin-top:12px"><div class="head"><b>Entries over time</b><span class="legend">${LEVELS.map(([k, l]) => `<span><i class="lv ${k}"></i>${l}</span>`).join("")}</span></div><div id="lchart"></div></div>
+    <h2>Suspicious</h2><div class="alerts" id="lf"></div>
+    <div id="lper"><h2>By device</h2><table id="ld"></table></div>
+    <h2>Log entries <span class="muted" style="font-weight:400;font-size:13px" id="lcnt"></span></h2>
+    <table><thead><tr><th style="width:170px">When</th><th style="width:80px">Level</th><th style="width:150px">Device</th><th>What happened</th><th style="width:130px">Source</th></tr></thead><tbody id="lt"></tbody></table>
+    <div class="row" style="margin-top:8px"><button id="lMore">Show more</button></div><div class="note" id="lnote"></div>`, "logs" + device);
+  if (fresh) {
+    L.limit = 100; $("#lSrc").value = L.source; $("#lq").value = L.q;
+    $("#lDev").onchange = () => { location.hash = "#/logs" + ($("#lDev").value ? "/" + encodeURIComponent($("#lDev").value) : ""); };
+    $("#lSrc").onchange = () => { L.source = $("#lSrc").value; draw(); };
+    $("#lq").oninput = () => { L.q = $("#lq").value; clearTimeout(L.timer); L.timer = setTimeout(draw, 250); };
+    $("#lClear").onclick = () => { L.level = L.source = L.q = ""; if (device) location.hash = "#/logs"; else { $("#lSrc").value = $("#lq").value = ""; draw(); } };
+    $("#lMore").onclick = () => { L.limit += 300; draw(); };
+  }
+  const deviceLink = (key, name) => !key ? '<span class="muted">–</span>' : `<a href="#/logs/${encodeURIComponent(key)}" title="Show only this one">${esc(name)}</a>`;
+  async function draw() {
+    const asked = L.asked = Symbol();
+    const d = await api(`/api/logs?${new URLSearchParams({ minutes: minutes(), level: L.level, source: L.source, q: L.q, device, limit: L.limit })}`);
+    if (asked !== L.asked || !$("#lk")) return;  // a newer request, or another page, has taken over
+    const n = d.counts, named = d.devices.filter(x => x.device);
+    const names = named.map(x => [x.device, x.name]).sort((a, b) => a[1].localeCompare(b[1]));
+    if (device && !names.some(x => x[0] === device)) names.unshift([device, nodeByMac(device)?.name || (snap().clients || []).find(c => (c.device || c.mac) === device)?.name || device]);
+    $("#lDev").innerHTML = `<option value="">All devices and units</option>` + names.map(([k, l]) => `<option value="${esc(k)}">${esc(l)}</option>`).join(""); $("#lDev").value = device;
+    $("#lk").innerHTML = [["", "All entries", n.total, ""], ...LEVELS.map(([k, l, c]) => [k, l, n[k], n[k] && k !== "info" ? c : ""]), ["suspicious", "Suspicious", n.suspicious, n.suspicious ? "meh" : ""]]
+      .map(([k, l, v, c]) => `<button class="card kpi ${L.level === k ? "on" : ""}" data-l="${k}" aria-pressed="${L.level === k}"><div class="l">${l}</div><div class="v ${c}">${v.toLocaleString()}</div></button>`).join("");
+    $("#lk").querySelectorAll("button").forEach(b => b.onclick = () => { L.level = L.level === b.dataset.l ? "" : b.dataset.l; L.limit = 100; draw(); });
+    logChart($("#lchart"), d);
+    $("#lf").innerHTML = d.findings.map(f => `<div class="warning"><b>${esc(f.title)}</b>: ${deviceLink(f.device, f.name)}${f.count > 1 ? `, ${f.count} entries` : ""} <span class="muted">${f.count > 1 && f.last - f.first > 60 ? `${fmtTime(f.first)} to ` : ""}${fmtTime(f.last)}</span><div class="note" style="margin:2px 0 0">${esc(f.why)} Last entry: ${esc(f.message)}</div></div>`).join("") || '<div class="info">Nothing suspicious in this time range.</div>';
+    $("#lper").hidden = !!device;
+    if (!device) sortable($("#ld"), named, [{ key: "name", label: "Device", html: x => deviceLink(x.device, x.name) },
+      ...[["total", "Entries"], ["error", "Errors", "bad"], ["warning", "Warnings", "meh"], ["suspicious", "Suspicious", "meh"]].map(([k, l, c]) => ({ key: k, label: l, num: true, html: x => `<span class="${x[k] ? c || "" : "muted"}">${x[k]}</span>` })),
+      { key: "last", label: "Last entry", html: x => fmtTime(x.last) }], x => location.hash = `#/logs/${encodeURIComponent(x.device)}`);
+    $("#lcnt").textContent = d.matching > d.entries.length ? `newest ${d.entries.length} of ${d.matching.toLocaleString()}` : `${d.matching}`;
+    $("#lMore").hidden = d.matching <= d.entries.length;
+    $("#lt").innerHTML = d.entries.map(e => `<tr><td style="white-space:nowrap">${fmtTime(e.ts)}</td><td class="${LEVELS.find(x => x[0] === e.level)[2]}">${esc(e.level)}</td><td>${deviceLink(e.device, e.name)}</td>
+      <td>${e.flags.map(f => `<span class="pill meh">${esc(f)}</span> `).join("")}${e.plain ? `${esc(e.name || "A device")} ${esc(e.plain)} <span class="muted">${esc(e.message)}</span>` : esc(e.message)}${e.clock === false ? ' <span class="muted">(just after a restart, before the router knew the time)</span>' : ""}</td><td class="muted">${e.source === "router" ? "Router" : "Monitor"} · ${esc(e.kind)}</td></tr>`).join("")
+      || `<tr><td colspan="5" class="muted">No entries match.</td></tr>`;
+    $("#lnote").textContent = `${d.router_read ? `Router log last read ${ago(d.router_read)}; it is read every 5 minutes.` : "The router's log has not been read yet."}${d.router_error ? ` The last try failed (${d.router_error}).` : ""}`
+      + " So far this router has only logged address requests (DHCP), its firewall starting and its Internet address. It has not logged Wi-Fi joins or admin sign-ins, so those can't be checked there. Connects, moves and outages come from this monitor.";
+  }
+  await draw();
+}
+
+// Stacked bars, one per slice of the time range. Errors sit at the bottom so that few of them still show.
+function logChart(el, d) {
+  const W = Math.max(280, el.clientWidth || 640), H = 150, X = 40, B = 20, T = 8, n = d.chart.length, w = (W - X - 6) / n, sum = b => b.error + b.warning + b.info;
+  const top = Math.max(1, ...d.chart.map(sum)), h = v => v / top * (H - T - B), day = d.step * n > 2 * 86400;
+  const when = t => new Date(t * 1000).toLocaleString(undefined, day ? { month: "short", day: "numeric" } : { hour: "2-digit", minute: "2-digit" });
+  el.innerHTML = `<svg class="chart" style="height:${H}px" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${[0, 1].map(f => `<line class="gridl" x1="${X}" x2="${W - 6}" y1="${H - B - h(top * f)}" y2="${H - B - h(top * f)}"/><text x="${X - 5}" y="${H - B - h(top * f) + 3}" text-anchor="end">${top * f}</text>`).join("")}`
+    + d.chart.map((b, i) => { let y = H - B; const x = X + i * w;
+      return LEVELS.map(([k]) => { if (!b[k]) return ""; const full = Math.max(2, h(b[k])); y -= full; return `<rect class="lv ${k}" x="${x + 1}" y="${y}" width="${Math.max(1, w - 2)}" height="${full > 4 ? full - 1 : full}" rx="1"/>`; }).join("") + `<rect data-i="${i}" x="${x}" y="${T}" width="${w}" height="${H - T - B}" fill="transparent"/>`; }).join("")
+    + [0, .25, .5, .75, 1].map(f => `<text x="${X + f * (W - X - 6)}" y="${H - 4}" text-anchor="${f === 0 ? "start" : f === 1 ? "end" : "middle"}">${when(d.chart[0].ts + f * n * d.step)}</text>`).join("") + "</svg>";
+  const tip = $("#tip"), svg = el.firstChild;
+  svg.onmousemove = ev => { const b = d.chart[ev.target.dataset.i]; if (!b) { tip.style.display = "none"; return; }
+    tip.innerHTML = `<div class="muted">${fmtTime(b.ts)}, ${fmtDur(d.step)}</div>${LEVELS.map(([k, l]) => `<div>${l}: <b>${b[k]}</b></div>`).join("")}`; tip.style.display = "block";
+    tip.style.left = Math.min(ev.clientX + 14, innerWidth - tip.offsetWidth - 8) + "px"; tip.style.top = (ev.clientY + 14) + "px"; };
+  svg.onmouseleave = () => { tip.style.display = "none"; };
 }
 
 async function pageFirmware() {
