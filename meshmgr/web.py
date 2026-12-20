@@ -168,7 +168,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "new_devices": new_devices(),
             "makers": makers.status(),
             "listening": listener.active,
-            "scan": scanner.batch,
+            "scan": {**scanner.batch, "step": scanner.step} if scanner.batch else None,
             "switch": load_switch(s.db_path.parent / "switch.json"),
         }
 
@@ -221,8 +221,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         events = sorted((e for r in links for e in store.events(limit=200, subject=r["mac"])),
                         key=lambda e: -e["ts"])[:200]
         return {"profile": profile(links, store.facts(), makers, labels.all()), "new": any(r["mac"] in new for r in links),
-                "scanning": scanner.running in {r["mac"] for r in links},
-                "device": row["device"], "name": links[0]["name"] or row["name"], "type": links[0]["type"],
+                "scanning": scanner.running in {r["mac"] for r in links}, "scan_step": scanner.step,
+                "device": row["device"], "name": links[0]["name"] or row["name"],
+                "type": next((r["type"] for r in links if r["type"] not in (None, "unknown")), "unknown"),
                 "custom_name": named["custom_name"], "custom_type": typed["custom_type"],
                 "online": any(r["online"] for r in links), "snapshot_ts": col.last_ts, "links": links, "events": events}
 
@@ -266,7 +267,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         macs = entries(mac)
         online = [r["mac"] for r in store.clients() if r["mac"] in macs and r["online"]]
         try:
-            scanner.start(online[0] if online else mac.upper())
+            scanner.start(online or [mac.upper()])
         except Refused as exc:
             raise HTTPException(409, str(exc))
         return {"ok": True}

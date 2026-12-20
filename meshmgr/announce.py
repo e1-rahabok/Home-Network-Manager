@@ -118,15 +118,6 @@ def parse_mdns(d: bytes) -> dict:
     return out
 
 
-def mdns_question() -> bytes:
-    """One question packet: which services do you offer, and what are you? Used only by the manual scan."""
-    names = ("_services._dns-sd._udp.local", "_device-info._tcp.local", "_ipp._tcp.local", "_googlecast._tcp.local",
-             "_airplay._tcp.local", "_hap._tcp.local")
-    q = b"".join(b"".join(bytes([len(p)]) + p.encode() for p in n.split(".")) + b"\0" + struct.pack("!HH", PTR, 0x8001)
-                 for n in names)
-    return struct.pack("!6H", 0, 0, len(names), 0, 0, 0) + q
-
-
 # ---- SSDP -------------------------------------------------------------------
 def parse_ssdp(d: bytes) -> dict:
     """Facts from one SSDP announcement: {'software', 'services'}. Searches by other devices give {}."""
