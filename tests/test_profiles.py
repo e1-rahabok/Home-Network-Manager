@@ -88,7 +88,7 @@ def test_os_is_claimed_only_on_clear_evidence():
 
 
 def test_makers_longest_prefix_wins_and_private_addresses_have_none(tmp_path):
-    text = "# comment\n00:00:5E\tShort\tMaker One\n00:00:5E:00:50:00/36\tSub\tMaker Two\n02:00:5E\tX\tNever\n"
+    text = "# comment\n00:00:5E         \tShort       \tMaker One\n00:00:5E:00:50:00/36\tSub\tMaker Two\n02:00:5E\tX\tNever\n"
     assert parse(text) == {"00005E": "Maker One", "00005E005": "Maker Two", "02005E": "Never"}
     m = Makers(tmp_path / "makers.txt")
     assert m.lookup(CAM) is None and m.status() == {"entries": 0, "updated": None}
