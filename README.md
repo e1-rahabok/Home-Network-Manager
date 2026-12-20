@@ -2,7 +2,7 @@
 
 An on-premise, read-only monitor for a TP-Link HB710 (ISP firmware) EasyMesh network.
 It runs on your home LAN only. The only things it sends to the Internet are its ping and DNS checks, plus one
-public file it downloads if you press the button for it (see Device details).
+public file it downloads once a month (see Device details).
 
 The router's own web admin shows "now". This keeps **history** and tells you **what changed**:
 
@@ -21,7 +21,7 @@ Pages:
 - **Device details**: one card per device with maker, model, system, name and services, each with its source.
   Passive by default: it uses the router's data and listens to what devices announce (mDNS, SSDP, DHCP requests).
   Add owner, room and purpose yourself; they are kept in `data/devices.json` (kept out of git).
-  Makers need a public list, downloaded once from Settings. Phones with a private address hide their maker.
+  Makers come from a public list that is downloaded on the first start and then monthly; no address is sent. Phones with a private address hide their maker.
   A device never seen before raises an alert until you press "I know this device" or name it
 - **Light scan**: a button on a device's page tries about 20 common ports, one at a time. It never runs by itself,
   only one device at a time, and never on the router or mesh units

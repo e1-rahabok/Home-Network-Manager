@@ -1,20 +1,25 @@
 """Who made a device, from the first half of its MAC address.
 
-The list is Wireshark's public copy of the IEEE register. It is downloaded only when the person presses the
-button in Settings, as a whole, so no address from the home is ever sent anywhere. Lookups are local.
+The list is Wireshark's public copy of the IEEE register. It is downloaded as a whole, on the first
+start and then once a month, so no address from the home is ever sent anywhere. Lookups are local.
 """
 from __future__ import annotations
 
+import logging
 import re
 import threading
+import time
 from pathlib import Path
 
 import requests
 
 from .devices import is_random_mac
 
+log = logging.getLogger(__name__)
 URL = "https://www.wireshark.org/download/automated/data/manuf"
 MAX_BYTES = 20_000_000
+MAX_AGE_S = 30 * 86400
+RETRY_S = 3600
 MIN_ENTRIES = 10_000  # fewer than this is an error page or a cut-off file
 _LINE = re.compile(r"^([0-9A-Fa-f:]+)(?:/(\d+))?\t+([^\t]+)(?:\t+(.*))?$")
 
@@ -37,6 +42,26 @@ class Makers:
         self.path = path
         self._lock = threading.Lock()
         self._map: dict[str, str] | None = None
+        self._stop = threading.Event()
+
+    def start(self) -> None:
+        threading.Thread(target=self._keep_fresh, name="makers", daemon=True).start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def due(self) -> bool:
+        updated = self.status()["updated"]
+        return updated is None or time.time() - updated > MAX_AGE_S
+
+    def _keep_fresh(self) -> None:
+        while not self._stop.is_set():
+            try:
+                if self.due():
+                    self.update()
+            except Exception as exc:  # noqa: BLE001  no Internet: the old list stays in use
+                log.warning("maker list not downloaded, will retry: %s", exc.__class__.__name__)
+            self._stop.wait(RETRY_S)
 
     def _load(self) -> dict[str, str]:
         with self._lock:

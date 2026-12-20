@@ -64,7 +64,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         col.start()
         notifier.start()
         listener.start()
+        makers.start()
         yield
+        makers.stop()
         listener.stop()
         notifier.stop()
         col.stop()
