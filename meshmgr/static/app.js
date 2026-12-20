@@ -426,7 +426,7 @@ function renderNav() {
   const [page] = parseHash();
   const nAlerts = alertsList().filter(a => a[0] === "critical").length;
   $("#navlinks").innerHTML = Object.entries(PAGES).filter(([, p]) => !p.hidden).map(([k, p]) =>
-    `<a href="#/${k}" class="${page === k || (page === "node" && k === "nodes") || (page === "client" && k === "clients") ? "on" : ""}">${svgIcon(p.icon, "")}${p.title}${k === "overview" && nAlerts ? `<span class="badge">${nAlerts}</span>` : ""}</a>`).join("");
+    `<a href="#/${k}" class="${page === k || (page === "node" && k === "nodes") || (page === "client" && k === "clients") ? "on" : ""}" title="${p.title}">${svgIcon(p.icon, "")}<span class="lbl">${p.title}</span>${k === "overview" && nAlerts ? `<span class="badge">${nAlerts}</span>` : ""}</a>`).join("");
 }
 
 function renderStatus() {
@@ -897,6 +897,15 @@ async function pageSettings() {
 // ---------------------------------------------------------------- wiring
 $("#pollBtn").onclick = async () => { await post("/api/poll"); setTimeout(() => render(true), 3000); };
 $("#pauseBtn").onclick = async () => { const paused = S.status?.paused_until && S.status.paused_until * 1000 > Date.now(); await post(paused ? "/api/resume" : "/api/pause?minutes=30"); render(true); };
+function menuLabel() {
+  const small = $("#nav").classList.contains("small"), b = $("#menuBtn");
+  b.title = small ? "Show the menu names" : "Fold the menu to icons"; b.setAttribute("aria-label", b.title); b.setAttribute("aria-expanded", String(!small));
+}
+$("#menuBtn").onclick = () => {
+  localStorage.setItem("menu", $("#nav").classList.toggle("small") ? "small" : "full");
+  menuLabel(); render(true);  // the charts are drawn to the width of the page
+};
+menuLabel();
 window.addEventListener("hashchange", () => { $("#page").dataset.key = ""; render(true); });
 renderRange(); setupStream(); render(true);
 setInterval(() => { if (!isLive() && !document.hidden && !document.activeElement?.matches("input,select")) render(true); }, 30000);

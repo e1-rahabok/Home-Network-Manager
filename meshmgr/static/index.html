@@ -7,8 +7,10 @@
 <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
-<nav>
-  <div class="brand">Home Network Manager<small>Home network observability</small></div>
+<nav id="nav">
+  <script>if (localStorage.getItem("menu") === "small") document.getElementById("nav").className = "small";</script>
+  <div class="top"><div class="brand">Home Network Manager<small>Home network observability</small></div>
+    <button id="menuBtn" aria-controls="navlinks"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button></div>
   <div id="navlinks"></div>
   <div class="foot" id="navfoot"></div>
 </nav>
