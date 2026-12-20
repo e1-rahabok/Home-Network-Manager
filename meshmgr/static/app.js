@@ -618,7 +618,7 @@ async function pageClients() {
       <select id="fNode"><option value="">All nodes</option>${(snap().nodes || []).map(n => `<option>${esc(n.name)}</option>`).join("")}</select>
       <select id="fType"><option value="">All types</option>${Object.entries(TYPE_LABEL).map(([k, l]) => `<option value="${k}">${l}</option>`).join("")}</select>
       <select id="fLink"><option value="">Any link</option><option>2.4GHz</option><option>5GHz</option><option>6GHz</option><option value="wired">Wired</option></select>
-      <span class="muted" id="cnt"></span></div><table id="ct"></table>
+      <span class="muted" id="cnt"></span></div><div class="tools"><button id="allBtn"></button><span class="note" id="allMsg" style="margin:0"></span></div><table id="ct"></table>
       <h2>Devices by type</h2><div class="kpis" id="bytype"></div>`, "clients");
   const draw = () => {
     const q = $("#q").value.toLowerCase(), on = $("#fOnline").value === "on", node = $("#fNode").value, type = $("#fType").value, link = $("#fLink").value;
@@ -630,12 +630,24 @@ async function pageClients() {
     $("#cnt").textContent = `${rows.length} devices`;
     const cols = clientCols(true, true);
     cols.splice(8, 0, { key: "down_bytes", label: `Data (${RANGES.find(r => r[0] === S.range)[1]})`, num: true, val: c => (c.down_bytes || 0) + (c.up_bytes || 0), html: c => c.down_bytes == null ? "–" : `↓ ${fmtBytes(c.down_bytes)} ↑ ${fmtBytes(c.up_bytes)}` });
+    cols.splice(3, 0, { key: "ports", label: "Open ports", val: c => c.profile.scan ? c.profile.scan.ports.length : null, html: c => { const s = c.profile.scan; return !s ? '<span class="muted">not scanned</span>'
+      : `<span title="${esc(s.ports.map(p => `${p.port} ${p.what}`).join("\n"))}\nscanned ${fmtTime(s.ts)}">${s.ports.map(p => p.port).join(", ") || (s.answered ? "none" : "no answer")}</span>`; } });
     if (!on) cols.push({ key: "last_seen", label: "Last seen", num: true, html: c => c.online ? '<span class="good">now</span>' : ago(c.last_seen) });
     sortable($("#ct"), rows, cols, c => location.hash = `#/client/${encodeURIComponent(c.mac)}`);
     const counts = {}; for (const r of groupDevices(all.filter(r => r.online))) counts[r.type] = (counts[r.type] || 0) + 1;
     $("#bytype").innerHTML = Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([t, n]) => `<div class="card kpi"><div class="l">${svgIcon(t)} ${TYPE_LABEL[t] || t}</div><div class="v">${n}</div></div>`).join("");
   };
   if (fresh) ["q", "fOnline", "fNode", "fType", "fLink"].forEach(id => $("#" + id).oninput = draw);
+  const b = S.status.scan, busy = b?.active, nameOf = m => { const r = all.find(r => r.mac === m); return r?.name || m || "…"; };
+  $("#allBtn").textContent = busy ? "Stop scan" : "Scan all devices";
+  if (busy) S.scanAllError = null;
+  $("#allMsg").textContent = S.scanAllError || (busy ? `Scanning ${nameOf(b.current)}: ${b.done + b.skipped + 1} of ${b.total}, one at a time`
+    : b ? `${b.stopped ? "Stopped" : "Finished"} ${fmtClock(b.finished)}: ${b.done} scanned${b.skipped ? `, ${b.skipped} skipped` : ""}` : "Light scan of every connected device, one at a time. Router and mesh units are left out. Runs only when you press it.");
+  $("#allBtn").onclick = async () => {
+    const r = await fetch(busy ? "/api/scan/stop" : "/api/scan", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    S.scanAllError = r.ok ? null : (await r.json()).detail; render(true);
+  };
+  if (busy) { clearTimeout(S.scanTimer); S.scanTimer = setTimeout(() => { if (parseHash()[0] === "clients") render(true); }, 3000); }
   draw();
 }
 

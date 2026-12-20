@@ -168,6 +168,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "new_devices": new_devices(),
             "makers": makers.status(),
             "listening": listener.active,
+            "scan": scanner.batch,
             "switch": load_switch(s.db_path.parent / "switch.json"),
         }
 
@@ -268,6 +269,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             scanner.start(online[0] if online else mac.upper())
         except Refused as exc:
             raise HTTPException(409, str(exc))
+        return {"ok": True}
+
+    @app.post("/api/scan")
+    def scan_all(body: dict = Body(...)):
+        try:
+            scanner.start_all()
+        except Refused as exc:
+            raise HTTPException(409, str(exc))
+        return {"ok": True}
+
+    @app.post("/api/scan/stop")
+    def scan_stop():
+        scanner.cancel()
         return {"ok": True}
 
     @app.post("/api/makers/update")
