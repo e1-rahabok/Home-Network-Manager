@@ -44,6 +44,7 @@ class Settings:
     dns_check_host: str = "www.google.com"
     # Variant printed on each unit's label, by unit name, because the router does not report it for satellites.
     unit_labels: dict[str, str] = field(default_factory=dict)
+    backup_dir: str = ""  # where zips of the private files go (off when empty; see backup.py)
     # Phone notifications (off unless both are set; see notify.py).
     ntfy_url: str = ""
     ntfy_topic: str = ""
@@ -73,6 +74,7 @@ class Settings:
         for item in filter(None, os.getenv("UNIT_LABELS", "").split(",")):
             name, _, label = item.partition("=")
             s.unit_labels[name.strip()] = label.strip()
+        s.backup_dir = os.getenv("BACKUP_DIR", "").strip()
         s.ntfy_url = os.getenv("NTFY_URL", "").strip()
         s.ntfy_topic = os.getenv("NTFY_TOPIC", "").strip()
         s.ntfy_token = os.getenv("NTFY_TOKEN", "").strip()
