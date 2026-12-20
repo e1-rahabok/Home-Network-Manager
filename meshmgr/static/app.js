@@ -572,16 +572,17 @@ async function pageNode(key) {
 // Short form of what is known: maker, model, system, then the person's own labels.
 function profileLine(p) {
   if (!p) return "";
-  return [p.maker, p.model?.value, p.os, p.labels.owner, p.labels.room, p.labels.purpose].filter(Boolean).join(" · ");
+  return [p.chip_maker === p.maker ? null : p.maker, p.model?.value, p.os, p.labels.owner, p.labels.room, p.labels.purpose].filter(Boolean).join(" · ");
 }
-const SOURCE = { mDNS: "announced by the device", SSDP: "announced by the device", DHCP: "from its address request", router: "from the router", scan: "from your scan" };
+const SOURCE = { mDNS: "announced by the device", SSDP: "announced by the device", DHCP: "from its address request", router: "from the router", scan: "from your scan", self: "read from this computer", name: "from its name" };
 function profileCard(p, c, type) {
   const src = f => f ? `${esc(f.value)} <span class="muted">(${SOURCE[f.source] || esc(f.source)})</span>` : "", dash = '<span class="muted">not known</span>';
-  const maker = p.maker ? esc(p.maker) : p.private_mac ? '<span class="muted">hidden: the device uses a private address</span>'
+  const maker = p.chip_maker && p.chip_maker === p.maker ? `<span class="muted">not known, but its network chip is by ${esc(p.chip_maker)}</span>` : p.maker ? esc(p.maker) : p.private_mac ? '<span class="muted">hidden: the device uses a private address</span>'
     : S.status.makers.entries ? '<span class="muted">not in the maker list</span>' : '<span class="muted">waiting for the maker list, see <a href="#/settings">Settings</a></span>';
   return `<div class="card"><h3><span>What is known</span>${c.new ? '<span class="pill meh">new</span>' : ""}</h3><div class="kv" style="margin-top:8px">
     <span>Type</span><span>${esc(TYPE_LABEL[type] || type)}</span><span>Maker</span><span>${maker}</span>
-    <span>Model</span><span>${src(p.model) || dash}</span><span>System</span><span>${p.os ? `${esc(p.os)} <span class="muted">(best guess)</span>` : dash}</span>
+    <span>Model</span><span>${src(p.model) || dash}</span><span>System</span><span>${p.os ? `${esc(p.os)} <span class="muted">(${p.os_exact ? SOURCE.self : "best guess"})</span>` : dash}</span>
+    ${p.hardware ? `<span>Hardware</span><span>${esc(p.hardware)}</span>` : ""}
     <span>Router name</span><span>${esc(c.name || "–")}</span>
     ${p.dhcp_name && p.dhcp_name !== c.name ? `<span>Calls itself</span><span>${esc(p.dhcp_name)}</span>` : ""}${p.announced_name ? `<span>Announced name</span><span>${src(p.announced_name)}</span>` : ""}
     ${p.vendor_class ? `<span>Network software</span><span>${src(p.vendor_class)}</span>` : ""}${p.software ? `<span>Software</span><span>${src(p.software)}</span>` : ""}
@@ -644,6 +645,8 @@ async function pageClient(mac) {
   const links = c.links, name = c.custom_name || c.name || mac, type = c.custom_type || c.type, up = links.filter(l => l.online);
   const fresh = setPage(`<div class="row"><a href="#/clients">← All devices</a></div><h2>${svgIcon(type)} <span id="cname"></span> <span id="cpill"></span></h2>
     <div class="grid" id="clinks"></div>
+    <div style="margin-top:12px"><div class="card"><h3>Light scan</h3><div class="note">Tries about 20 common ports on this device, one at a time, and asks it once what it offers. Takes under a minute. It never runs by itself.</div>
+      <div class="row"><button id="scanBtn">Scan this device</button></div><div class="note" id="scanOut"></div></div></div>
     <h2>Where it was connected</h2><div class="card" id="tls"></div>
     <h2>History</h2><div class="charts">${chartCard("x-sig", "Wi-Fi signal", "dBm")}${chartCard("x-rate", "Link rate", "Mbps")}${chartCard("x-tr", "Traffic", "Mbps")}${chartCard("x-rt", "Retransmissions (cumulative)", "packets")}</div>
     <h2>Name, icon and connections</h2><div class="grid"><div class="card"><h3>Name and icon</h3><div class="note">Your own label for this device. Stored on this server only.</div>
@@ -651,10 +654,8 @@ async function pageClient(mac) {
       <div class="note" id="eMsg"></div></div>
       <div class="card"><h3>Same device, another connection?</h3><div class="note">The router lists cable and Wi-Fi as separate entries. Computers with the same name are joined automatically; join anything else here.</div>
       <div class="row"><select id="jWith" style="flex:1;min-width:0"></select><button id="jBtn">Join</button>${links.length > 1 ? '<button id="jSplit">Show separately</button>' : ""}</div><div class="note" id="jMsg"></div></div></div>
-    <h2>Your notes and scan</h2><div class="grid"><div class="card"><h3>Owner, room and purpose</h3><div class="note">Kept in data/devices.json on this server only.</div>
-      <div class="row"><input id="lOwner" placeholder="Owner" style="flex:1;min-width:80px"><input id="lRoom" placeholder="Room" style="flex:1;min-width:80px"><input id="lPurpose" placeholder="Purpose" style="flex:1;min-width:80px"><button id="lSave">Save</button></div><div class="note" id="lMsg"></div></div>
-      <div class="card"><h3>Light scan</h3><div class="note">Tries about 20 common ports on this device, one at a time, and asks it once what it offers. Takes under a minute. It never runs by itself.</div>
-      <div class="row"><button id="scanBtn">Scan this device</button></div><div class="note" id="scanOut"></div></div></div>
+    <h2>Your notes</h2><div class="grid"><div class="card"><h3>Owner, room and purpose</h3><div class="note">Kept in data/devices.json on this server only.</div>
+      <div class="row"><input id="lOwner" placeholder="Owner" style="flex:1;min-width:80px"><input id="lRoom" placeholder="Room" style="flex:1;min-width:80px"><input id="lPurpose" placeholder="Purpose" style="flex:1;min-width:80px"><button id="lSave">Save</button></div><div class="note" id="lMsg"></div></div></div>
     <h2>Events</h2><table><tbody id="cev"></tbody></table>`, "client" + c.device + links.length);
   $("#cname").textContent = name;
   $("#cpill").innerHTML = up.length > 1 ? `<span class="pill good">${up.length} connections</span>` : up.length ? '<span class="pill good">connected</span>' : '<span class="pill unk">offline</span>';

@@ -11,7 +11,8 @@ from meshmgr.config import Settings
 from meshmgr.listen import Listener
 from meshmgr.makers import Makers, parse
 from meshmgr.notify import wanted
-from meshmgr.profiles import newcomers
+from meshmgr.own import windows_name
+from meshmgr.profiles import model_from_name, newcomers
 from meshmgr.scan import Refused
 from meshmgr.web import create_app
 
@@ -85,6 +86,23 @@ def test_os_is_claimed_only_on_clear_evidence():
     assert guess_os("MSFT 5.0", None, ["Laptop-1"], "laptop") == "Windows"
     assert guess_os(None, None, ["iPhone"], "phone") == "iOS"
     assert guess_os(None, None, [None], "unknown") is None
+
+
+def test_model_from_name_and_own_details(app, web):
+    assert model_from_name(["HONOR-Magic-V3"], "phone") == "HONOR Magic V3"
+    assert model_from_name(["C216"], "camera") == "C216" and model_from_name(["C216"], "laptop") is None
+    assert model_from_name(["Vivo-phone", None, "Laptop-1"], "phone") is None
+    assert windows_name("Windows 10 Home", 26300) == "Windows 11 Home"
+    assert windows_name("Windows 10 Home", 19045) == "Windows 10 Home"
+    app.state.collector.store.add_facts(CAM, "self", {"maker": "Maker One", "model": "L1", "os": "Windows 11 Home", "cpu": "CPU-1", "ram_gb": 16})
+    p = web.get(f"/api/clients/{CAM}").json()["profile"]
+    assert (p["maker"], p["model"]["value"], p["os"], p["os_exact"], p["hardware"]) == \
+        ("Maker One", "L1", "Windows 11 Home", True, "CPU-1, 16 GB memory")
+
+
+def test_network_chip_maker_is_not_shown_as_the_device_maker(web, tmp_path):
+    (tmp_path / "makers.txt").write_text("00:00:5E\tx\tIntel Corporate\n")
+    assert web.get(f"/api/clients/{CAM}").json()["profile"]["chip_maker"] == "Intel Corporate"
 
 
 def test_makers_longest_prefix_wins_and_private_addresses_have_none(tmp_path):
