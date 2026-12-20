@@ -218,6 +218,7 @@ function alertsList() {
     if (n.mem_pct >= 90) out.push(["warning", `${nodeLink(n)} memory is ${n.mem_pct}% used`]);
   }
   if (sn?.firmware?.mismatch) out.push(["warning", `Mismatched firmware: ${sn.nodes.filter(n => n.firmware).map(n => `${esc(n.name)} ${esc((n.firmware.match(/Build \d+/) || [n.firmware])[0])}`).join(", ")}. <a href="#/firmware">See firmware</a>`]);
+  if (s.backup?.error) out.push(["warning", `The last backup of your device names failed: ${esc(s.backup.error)}`]);
   for (const d of s.new_devices || []) out.push(["warning", `New device: <a href="#/client/${encodeURIComponent(d.mac)}">${esc(d.name || d.mac)}</a> first seen ${ago(d.ts)}${d.online ? "" : ", not connected now"}. Open it to say you know it`]);
   for (const [ip, p] of Object.entries(s.ping || {})) if (p.down_s >= 30) out.push(["critical", `${esc(p.label)} (${esc(ip)}) has not answered ping for ${fmtDur(p.down_s)}`]);
   return out;
@@ -932,9 +933,13 @@ async function pageSettings() {
       <div class="row"><button id="sPause">Pause router polling 30 min</button><button id="sResume">Resume</button></div></div>
     <div class="card"><h3>Live view</h3><div class="note">Live streams ping results every second and router data every 10 seconds while a page with Live selected is open. It returns to normal polling 15 seconds after you leave Live.</div></div></div>
     <h2>Device details</h2><div class="card"><div class="note" id="mkInfo"></div><div class="row"><button id="mkBtn">Update now</button><span class="muted" id="mkMsg"></span></div></div>
+    <h2>Backup</h2><div class="card"><div class="note" id="bkInfo"></div></div>
     <h2>Phones</h2><div class="card"><div id="phones"></div><div class="row" id="pairrow"></div></div>
     <h2>Device names and icons</h2><div class="note">Set your own name and icon for any device. Leave the name empty to use the router's name.</div><table id="ov"></table>`, "settings");
   if (fresh) { $("#sPause").onclick = () => post("/api/pause?minutes=30").then(() => render(true)); $("#sResume").onclick = () => post("/api/resume").then(() => render(true)); }
+  const bk = S.status.backup;
+  $("#bkInfo").innerHTML = `Names, icons, joined entries and known devices are copied to data/labels.json when they change, and come back by themselves if the database is lost. History and logs are not backed up.<br>
+    ${bk.dir ? `Zips of the private files go to ${esc(bk.dir)} after each change. ${bk.last ? `Last one: ${esc(bk.last.name)}, ${ago(bk.last.ts)}.` : "None made yet."}${bk.left_out.length ? ` Left out because it holds a password or key: ${esc(bk.left_out.join(", "))}.` : ""}` : "To also get a zip in another folder after each change, set BACKUP_DIR in .env."}${bk.error ? `<br><span class="bad">The last backup failed: ${esc(bk.error)}</span>` : ""}`;
   const mk = S.status.makers, heard = S.status.listening;
   $("#mkInfo").innerHTML = `${mk.entries ? `Maker list: ${mk.entries.toLocaleString()} entries, downloaded ${fmtTime(mk.updated)}. Updates by itself once a month.` : "The maker list (about 3 MB from wireshark.org) has not arrived yet. It downloads by itself and is tried again every hour."} No address from your home is sent.<br>
     Listening for what devices announce: ${heard.length ? esc(heard.join(", ")) : "not active"}. Nothing is sent to them.`;

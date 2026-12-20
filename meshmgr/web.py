@@ -13,6 +13,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from .access import COOKIE, Pairing, is_loopback, local_name
+from .backup import Backup
 from .collector import Collector
 from .config import Settings
 from .devices import RULES
@@ -52,6 +53,8 @@ def load_switch(path: Path) -> dict | None:
 def create_app(settings: Settings | None = None) -> FastAPI:
     s = settings or Settings.from_env()
     store = Store(s.db_path, s.raw_keep)
+    backup = Backup(s, store)
+    backup.restore()
     col = Collector(s, store)
     notifier = Notifier(s, store)
     pairing = Pairing(store)
@@ -66,7 +69,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         notifier.start()
         listener.start()
         makers.start()
+        backup.start()
         yield
+        backup.stop()
         makers.stop()
         listener.stop()
         notifier.stop()
@@ -168,6 +173,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "device_types": DEVICE_TYPES,
             "new_devices": new_devices(),
             "makers": makers.status(),
+            "backup": backup.status(),
             "listening": listener.active,
             "scan": {**scanner.batch, "step": scanner.step} if scanner.batch else None,
             "switch": load_switch(s.db_path.parent / "switch.json"),

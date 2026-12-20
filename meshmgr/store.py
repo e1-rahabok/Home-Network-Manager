@@ -197,6 +197,16 @@ class Store:
     def accept_devices(self, macs: list[str]):
         self._many("DELETE FROM new_devices WHERE mac=?", [(m,) for m in macs])
 
+    def load_labels(self, d: dict):
+        """Put back what `dump_labels` saved: all of it or, if something in it is wrong, nothing."""
+        names = [(m, v.get("name"), v.get("type")) for m, v in d["names"].items()]
+        known = [(m, v.get("name"), v.get("type"), int(bool(v.get("wired")))) for m, v in d["known"].items()]
+        joined = list(d["joined"].items())
+        with self.lock, self.db:
+            self.db.executemany("INSERT OR REPLACE INTO client_overrides VALUES (?,?,?)", names)
+            self.db.executemany("INSERT OR REPLACE INTO client_links VALUES (?,?)", joined)
+            self.db.executemany("INSERT OR IGNORE INTO clients (mac, name, type, wired, online) VALUES (?,?,?,?,0)", known)
+
     # ---- reads --------------------------------------------------------------
     def overrides(self) -> dict[str, dict]:
         return {r["mac"]: r for r in self._query("SELECT * FROM client_overrides")}
@@ -206,6 +216,14 @@ class Store:
         for r in self._query("SELECT * FROM device_facts"):
             out.setdefault(r["mac"], {})[r["source"]] = {**json.loads(r["body"]), "ts": r["ts"]}
         return out
+
+    def dump_labels(self) -> dict:
+        """What a person entered, plus the devices that are known, so that a new database can tell a stranger."""
+        new = self.new_devices()
+        return {"names": {m: {"name": o["name"], "type": o["type"]} for m, o in self.overrides().items()},
+                "joined": {r["mac"]: r["device"] for r in self._query("SELECT * FROM client_links")},
+                "known": {r["mac"]: {"name": r["name"], "type": r["type"], "wired": bool(r["wired"])}
+                          for r in self._query("SELECT * FROM clients") if r["mac"] not in new}}
 
     def new_devices(self) -> dict[str, float]:
         return {r["mac"]: r["ts"] for r in self._query("SELECT * FROM new_devices")}

@@ -81,6 +81,13 @@ python -m venv .venv
 Settings come from environment variables or a `.env` file (see `.env.example`).
 History is a single SQLite file, `data/mesh.db`; copy it to keep history when you move.
 
+### Backup
+
+Names, icons, joined entries and known devices are copied to `data/labels.json` whenever they change. If the server
+starts with a new database, it reads them back. Set `BACKUP_DIR` in `.env` to also get a dated zip of the private files
+(`labels.json`, `devices.json`, `switch.json` and `.env`) in another folder, such as one a cloud drive syncs.
+A `.env` that holds a password or key is left out. `data/mesh.db` (history and logs) is not backed up.
+
 ## Android app
 
 `android/` holds a small app: the dashboard, plus notifications for critical alerts and cable problems.
