@@ -202,3 +202,27 @@ def test_scan_result_is_shown(app, web, monkeypatch):
     assert len(tried) == len(scan_mod.PORTS) and {ip for ip, _ in tried} == {"192.168.0.20"}
     sc._last[CAM] = time.monotonic()
     assert "minute ago" in web.post(f"/api/clients/{CAM}/scan", json={}).json()["detail"]
+
+
+def test_scan_all_goes_one_by_one_and_can_be_stopped(app, web, monkeypatch):
+    col, sc, seen = app.state.collector, app.state.scanner, []
+    col.last["clients"] += [client(PHONE, "192.168.0.21"), client("00:00:5E:00:53:30", "192.168.0.2"), client("00:00:5E:00:53:31", None)]
+    monkeypatch.setattr(scan_mod, "PAUSE_S", 0)
+    monkeypatch.setattr(scan_mod, "ping", lambda ip: 1.0)
+    monkeypatch.setattr(scan_mod, "_ask", lambda ip: {})
+    monkeypatch.setattr(scan_mod, "_try_port", lambda ip, p: seen.append(ip) or False)
+    monkeypatch.setattr(scan_mod.threading, "Thread", lambda target, args, **k: type("T", (), {"start": lambda self: target(*args)})())
+    assert web.post("/api/scan", json={}).status_code == 200
+    n = len(scan_mod.PORTS)
+    assert seen == ["192.168.0.20"] * n + ["192.168.0.21"] * n  # the mesh unit's address is left out
+    b = web.get("/api/status").json()["scan"]
+    assert (b["active"], b["total"], b["done"], b["stopped"], sc.running) == (False, 2, 2, False, None)
+    seen.clear()
+    before = col.store.facts()[CAM]["scan"]["ts"]
+    monkeypatch.setattr(scan_mod, "_try_port", lambda ip, p: seen.append(ip) or sc.cancel() or False)
+    web.post("/api/scan", json={})
+    assert len(seen) == 1 and sc.batch["stopped"] and sc.batch["done"] == 0
+    assert col.store.facts()[CAM]["scan"]["ts"] == before
+    sc.batch["active"] = True
+    assert web.post("/api/scan", json={}).status_code == 409
+    assert "Another scan" in web.post(f"/api/clients/{CAM}/scan", json={}).json()["detail"]

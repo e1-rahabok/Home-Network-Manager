@@ -23,7 +23,7 @@ Pages:
   Add owner, room and purpose yourself; they are kept in `data/devices.json` (kept out of git).
   Makers come from a public list that is downloaded on the first start and then monthly; no address is sent. Phones with a private address hide their maker.
   A device never seen before raises an alert until you press "I know this device" or name it
-- **Light scan**: a button on a device's page tries about 20 common ports, one at a time. It never runs by itself,
+- **Light scan**: a button on a device's page, or "Scan all devices" on the Devices page, tries about 20 common ports, one at a time. It never runs by itself,
   only one device at a time, and never on the router or mesh units
 - **Wi-Fi & radios**: channel, width, airtime used and noise per node and band; SSIDs; weak-signal devices
 - **Traffic**: WAN throughput, per-node throughput, top devices by data
