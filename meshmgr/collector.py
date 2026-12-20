@@ -12,6 +12,7 @@ from .config import Settings
 from .links import own_cable_speeds
 from .parse import OBJECTS, normalise
 from .ping import ping_all
+from .profiles import newcomers
 from .router import HB710, RouterBusy, WrongPassword
 from .store import Store
 
@@ -221,6 +222,12 @@ class Collector:
             if c.get("type") in (None, "unknown"):
                 c["type"] = k.get("type") or "unknown"
 
+    def mac_at(self, ip: str, max_age_s: float) -> str | None:
+        """The device that has this address now, or None when the router's list is too old to trust."""
+        if not self.last or not self.last_ts or time.time() - self.last_ts > max_age_s:
+            return None
+        return next((c["mac"] for c in self.last.get("clients", []) if c.get("ip") == ip and c.get("mac")), None)
+
     def poll_once(self) -> None:
         ts = time.time()
         t0 = time.monotonic()
@@ -277,7 +284,15 @@ class Collector:
         changes = ev.diff(self.last, snap) + ev.track_wired(wired, snap, ts, self.last)
         flaps = ev.track_flaps(self.flaps, snap, ts, self._silent_nodes(snap))
         self.store.set_kv("flaps", self.flaps)
+        fresh = newcomers(snap["clients"], self.store.clients())
         self.store.add_snapshot(ts, snap)
+        for severity, kind, subject, message in fresh:
+            self.store.add_event(severity, kind, subject, message, ts)
+            if kind == "new_device":
+                self.store.add_new_device(subject, ts)
+        for c in snap["clients"]:
+            if c.get("mac") and c.get("vendor_class"):
+                self.store.add_facts(c["mac"], "router", {"vendor_class": str(c["vendor_class"])[:80]})
         self.mark_devices(snap)
         self.store.set_kv("wired_state", wired)
         self.unstable = {n["name"] for n in snap["nodes"] if n.get("unstable_changes")}

@@ -18,7 +18,7 @@ CHECK_S = 5
 MAX_AGE_S = 6 * 3600  # after a long outage, do not flood the phone with old alerts
 # Besides everything critical, these are worth a buzz. Roams and parent changes are too chatty.
 EXTRA_KINDS = {"wired_speed_drop", "wired_restored", "stable", "reachable", "node_online", "node_restarted",
-               "firmware_changed", "firmware_mismatch"}
+               "firmware_changed", "firmware_mismatch", "new_device"}
 
 
 def wanted(e: dict) -> bool:

@@ -40,6 +40,8 @@ CREATE TABLE IF NOT EXISTS clients (
 );
 CREATE TABLE IF NOT EXISTS client_overrides (mac TEXT PRIMARY KEY, name TEXT, type TEXT);
 CREATE TABLE IF NOT EXISTS client_links (mac TEXT PRIMARY KEY, device TEXT);
+CREATE TABLE IF NOT EXISTS device_facts (mac TEXT, source TEXT, body TEXT, ts REAL, PRIMARY KEY (mac, source));
+CREATE TABLE IF NOT EXISTS new_devices (mac TEXT PRIMARY KEY, ts REAL);
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, severity TEXT, kind TEXT, subject TEXT, message TEXT
 );
@@ -169,9 +171,38 @@ class Store:
     def set_links(self, links: dict[str, str]):
         self._many("INSERT OR REPLACE INTO client_links VALUES (?,?)", list(links.items()))
 
+    def add_facts(self, mac: str, source: str, facts: dict, replace: bool = False):
+        """Remember what a device said about itself. Repeats are written once an hour at most."""
+        now = time.time()
+        old = self._query("SELECT body, ts FROM device_facts WHERE mac=? AND source=?", (mac, source))
+        before = json.loads(old[0]["body"]) if old else {}
+        new = facts if replace else {**before, **facts}
+        if not replace and before.get("services") and facts.get("services"):  # announced a few at a time
+            new["services"] = sorted({*before["services"], *facts["services"]})[:30]
+        if replace or new != before or now - old[0]["ts"] > 3600:
+            self._exec("INSERT OR REPLACE INTO device_facts VALUES (?,?,?,?)", (mac, source, json.dumps(new), now))
+
+    def add_new_device(self, mac: str, ts: float):
+        self._exec("INSERT OR IGNORE INTO new_devices VALUES (?,?)", (mac, ts))
+
+    def accept_devices(self, macs: list[str]):
+        self._many("DELETE FROM new_devices WHERE mac=?", [(m,) for m in macs])
+
     # ---- reads --------------------------------------------------------------
     def overrides(self) -> dict[str, dict]:
         return {r["mac"]: r for r in self._query("SELECT * FROM client_overrides")}
+
+    def facts(self) -> dict[str, dict]:
+        out: dict[str, dict] = {}
+        for r in self._query("SELECT * FROM device_facts"):
+            out.setdefault(r["mac"], {})[r["source"]] = {**json.loads(r["body"]), "ts": r["ts"]}
+        return out
+
+    def new_devices(self) -> dict[str, float]:
+        return {r["mac"]: r["ts"] for r in self._query("SELECT * FROM new_devices")}
+
+    def known_macs(self) -> set[str]:
+        return {r["mac"] for r in self._query("SELECT mac FROM clients")}
 
     def latest_raw(self):
         r = self._query("SELECT ts, body FROM raw_snapshots ORDER BY ts DESC LIMIT 1")
