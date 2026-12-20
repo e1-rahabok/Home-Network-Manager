@@ -167,7 +167,7 @@ def _core(raw: dict) -> dict:
         return {
             "mac": m, "name": name, "ip": ip, "wired": wired,
             "type": classify(name, m, pick(host, "vendorClassID")),
-            "band": band, "standard": pick(r, "operatingStandard"),
+            "band": band, "standard": pick(r, "operatingStandard"), "vendor_class": pick(host, "vendorClassID"),
             "rate_mbps": rate, "signal_dbm": signal,
             "since": pick(r, "associationTime"),
         }

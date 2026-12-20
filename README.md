@@ -1,7 +1,8 @@
 # Home Network Manager
 
 An on-premise, read-only monitor for a TP-Link HB710 (ISP firmware) EasyMesh network.
-It runs on your home LAN only and never talks to the Internet.
+It runs on your home LAN only. The only things it sends to the Internet are its ping and DNS checks, plus one
+public file it downloads if you press the button for it (see Device details).
 
 The router's own web admin shows "now". This keeps **history** and tells you **what changed**:
 
@@ -17,6 +18,13 @@ Pages:
 - **Mesh nodes** and a page per node: backhaul rate, signal, airtime, CPU, memory, traffic, radios, devices
 - **Devices**: every device ever seen with search and filters, first/last seen, data used; a page per device
   with signal, link rate, traffic, retransmissions and a timeline of which node and band it used
+- **Device details**: one card per device with maker, model, system, name and services, each with its source.
+  Passive by default: it uses the router's data and listens to what devices announce (mDNS, SSDP, DHCP requests).
+  Add owner, room and purpose yourself; they are kept in `data/devices.json` (kept out of git).
+  Makers need a public list, downloaded once from Settings. Phones with a private address hide their maker.
+  A device never seen before raises an alert until you press "I know this device" or name it
+- **Light scan**: a button on a device's page tries about 20 common ports, one at a time. It never runs by itself,
+  only one device at a time, and never on the router or mesh units
 - **Wi-Fi & radios**: channel, width, airtime used and noise per node and band; SSIDs; weak-signal devices
 - **Traffic**: WAN throughput, per-node throughput, top devices by data
 - **Events**: node drops/rejoins, backhaul and parent changes, firmware changes, device connects, roams and band changes
@@ -97,6 +105,9 @@ git clone https://github.com/e1-rahabok/Home-Network-Manager && cd Home-Network-
 cp .env.example .env    # set BIND=0.0.0.0 and HB710_PASSWORD=... (this file stays on the box)
 docker compose up -d --build
 ```
+
+In Docker's default network the box can't hear device announcements. On Linux, replace `ports:` with
+`network_mode: host` in `docker-compose.yml` if you want them.
 
 To pair a phone, print a code on the box with
 `docker compose exec meshmgr python -m meshmgr pair`. To keep the laptop's history,

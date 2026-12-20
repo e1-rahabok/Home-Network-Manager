@@ -216,6 +216,7 @@ function alertsList() {
     if (n.mem_pct >= 90) out.push(["warning", `${nodeLink(n)} memory is ${n.mem_pct}% used`]);
   }
   if (sn?.firmware?.mismatch) out.push(["warning", `Mismatched firmware: ${sn.nodes.filter(n => n.firmware).map(n => `${esc(n.name)} ${esc((n.firmware.match(/Build \d+/) || [n.firmware])[0])}`).join(", ")}. <a href="#/firmware">See firmware</a>`]);
+  for (const d of s.new_devices || []) out.push(["warning", `New device: <a href="#/client/${encodeURIComponent(d.mac)}">${esc(d.name || d.mac)}</a> first seen ${ago(d.ts)}${d.online ? "" : ", not connected now"}. Open it to say you know it`]);
   for (const [ip, p] of Object.entries(s.ping || {})) if (p.down_s >= 30) out.push(["critical", `${esc(p.label)} (${esc(ip)}) has not answered ping for ${fmtDur(p.down_s)}`]);
   return out;
 }
@@ -568,10 +569,37 @@ async function pageNode(key) {
   ]);
 }
 
-function clientCols(withNode = true) {
+// Short form of what is known: maker, model, system, then the person's own labels.
+function profileLine(p) {
+  if (!p) return "";
+  return [p.maker, p.model?.value, p.os, p.labels.owner, p.labels.room, p.labels.purpose].filter(Boolean).join(" · ");
+}
+const SOURCE = { mDNS: "announced by the device", SSDP: "announced by the device", DHCP: "from its address request", router: "from the router", scan: "from your scan" };
+function profileCard(p, c, type) {
+  const src = f => f ? `${esc(f.value)} <span class="muted">(${SOURCE[f.source] || esc(f.source)})</span>` : "", dash = '<span class="muted">not known</span>';
+  const maker = p.maker ? esc(p.maker) : p.private_mac ? '<span class="muted">hidden: the device uses a private address</span>'
+    : S.status.makers.entries ? '<span class="muted">not in the maker list</span>' : '<span class="muted">needs the maker list, see <a href="#/settings">Settings</a></span>';
+  return `<div class="card"><h3><span>What is known</span>${c.new ? '<span class="pill meh">new</span>' : ""}</h3><div class="kv" style="margin-top:8px">
+    <span>Type</span><span>${esc(TYPE_LABEL[type] || type)}</span><span>Maker</span><span>${maker}</span>
+    <span>Model</span><span>${src(p.model) || dash}</span><span>System</span><span>${p.os ? `${esc(p.os)} <span class="muted">(best guess)</span>` : dash}</span>
+    <span>Router name</span><span>${esc(c.name || "–")}</span>
+    ${p.dhcp_name && p.dhcp_name !== c.name ? `<span>Calls itself</span><span>${esc(p.dhcp_name)}</span>` : ""}${p.announced_name ? `<span>Announced name</span><span>${src(p.announced_name)}</span>` : ""}
+    ${p.vendor_class ? `<span>Network software</span><span>${src(p.vendor_class)}</span>` : ""}${p.software ? `<span>Software</span><span>${src(p.software)}</span>` : ""}
+    <span>Offers</span><span>${p.services.length ? esc(p.services.join(", ")) : '<span class="muted">nothing announced yet</span>'}</span>
+    <span>Read from router</span><span>${c.snapshot_ts ? fmtClock(c.snapshot_ts) : "–"}</span></div>
+    ${c.new ? '<div class="row" style="margin-top:8px"><button id="known">I know this device</button></div>' : ""}</div>`;
+}
+function scanResult(s) {
+  if (!s) return "Not scanned yet.";
+  const open = s.ports.map(p => `${p.port} ${esc(p.what)}`).join("<br>");
+  return `<b>${fmtTime(s.ts)}</b><br>${open || (s.answered ? `None of the ${s.tried} common ports is open.` : "No answer at all. It may be asleep, or it ignores scans.")}`;
+}
+
+function clientCols(withNode = true, withProfile = false) {
   return [
     { key: "name", label: "Device", sort: true, val: c => (c.name || "~" + c.mac).toLowerCase(), html: c => `<span class="row" style="flex-wrap:nowrap;gap:6px">${svgIcon(c.type)}${clientLink(c)}</span>` },
     { key: "type", label: "Type", html: c => esc(TYPE_LABEL[c.type] || c.type) },
+    ...(withProfile ? [{ key: "profile", label: "Details", val: c => profileLine(c.profile).toLowerCase() || null, html: c => `${c.links.some(l => l.new) ? '<span class="pill meh">new</span> ' : ""}${esc(profileLine(c.profile)) || '<span class="muted">–</span>'}` }] : []),
     ...(withNode ? [{ key: "node", label: "Connected to", html: perLink(c => { const n = nodeByName(c.node); return n ? nodeLink(n) : esc(c.node || "–"); }) }] : []),
     { key: "band", label: "Link", val: c => c.wired ? "wired" : c.band, html: perLink(c => `${svgIcon(c.wired ? "wired" : "wifi")} ${c.wired ? "Wired" : esc(c.band || "Wi-Fi")}${c.standard ? ` <span class="muted">${c.wired ? "" : "11" + esc(c.standard)}</span>` : ""}`) },
     { key: "signal_dbm", label: "Signal", num: true, html: perLink(c => `<span class="${sigClass(c.signal_dbm)}">${fmtDbm(c.signal_dbm)}</span>`) },
@@ -584,7 +612,7 @@ function clientCols(withNode = true) {
 
 async function pageClients() {
   const all = await api(`/api/clients?minutes=${minutes()}`);
-  const fresh = setPage(`<div class="tools"><input id="q" placeholder="Search name, IP or MAC" style="min-width:240px">
+  const fresh = setPage(`<div class="tools"><input id="q" placeholder="Search name, IP, MAC or maker" style="min-width:240px">
       <select id="fOnline"><option value="on">Connected now</option><option value="all">All ever seen</option></select>
       <select id="fNode"><option value="">All nodes</option>${(snap().nodes || []).map(n => `<option>${esc(n.name)}</option>`).join("")}</select>
       <select id="fType"><option value="">All types</option>${Object.entries(TYPE_LABEL).map(([k, l]) => `<option value="${k}">${l}</option>`).join("")}</select>
@@ -593,14 +621,14 @@ async function pageClients() {
       <h2>Devices by type</h2><div class="kpis" id="bytype"></div>`, "clients");
   const draw = () => {
     const q = $("#q").value.toLowerCase(), on = $("#fOnline").value === "on", node = $("#fNode").value, type = $("#fType").value, link = $("#fLink").value;
-    const linkOk = r => (!node || r.node === node) && (!link || (link === "wired" ? r.wired : r.band === link)), textOk = r => !q || [r.name, r.ip, r.mac].some(v => (v || "").toLowerCase().includes(q));
+    const linkOk = r => (!node || r.node === node) && (!link || (link === "wired" ? r.wired : r.band === link)), textOk = r => !q || [r.name, r.ip, r.mac, profileLine(r.profile)].some(v => (v || "").toLowerCase().includes(q));
     // A device matches when any of its links does, and then all its links are shown.
     const rows = groupDevices(all.filter(r => !on || r.online)
       .map(r => ({ ...r, ...(r.live || {}), name: r.name, type: r.type, device: r.device, online: r.online, first_seen: r.first_seen, last_seen: r.last_seen, up_bytes: r.up_bytes, down_bytes: r.down_bytes })))
       .filter(d => (!type || d.type === type) && d.links.some(linkOk) && d.links.some(textOk));
     $("#cnt").textContent = `${rows.length} devices`;
-    const cols = clientCols(true);
-    cols.splice(7, 0, { key: "down_bytes", label: `Data (${RANGES.find(r => r[0] === S.range)[1]})`, num: true, val: c => (c.down_bytes || 0) + (c.up_bytes || 0), html: c => c.down_bytes == null ? "–" : `↓ ${fmtBytes(c.down_bytes)} ↑ ${fmtBytes(c.up_bytes)}` });
+    const cols = clientCols(true, true);
+    cols.splice(8, 0, { key: "down_bytes", label: `Data (${RANGES.find(r => r[0] === S.range)[1]})`, num: true, val: c => (c.down_bytes || 0) + (c.up_bytes || 0), html: c => c.down_bytes == null ? "–" : `↓ ${fmtBytes(c.down_bytes)} ↑ ${fmtBytes(c.up_bytes)}` });
     if (!on) cols.push({ key: "last_seen", label: "Last seen", num: true, html: c => c.online ? '<span class="good">now</span>' : ago(c.last_seen) });
     sortable($("#ct"), rows, cols, c => location.hash = `#/client/${encodeURIComponent(c.mac)}`);
     const counts = {}; for (const r of groupDevices(all.filter(r => r.online))) counts[r.type] = (counts[r.type] || 0) + 1;
@@ -623,6 +651,10 @@ async function pageClient(mac) {
       <div class="note" id="eMsg"></div></div>
       <div class="card"><h3>Same device, another connection?</h3><div class="note">The router lists cable and Wi-Fi as separate entries. Computers with the same name are joined automatically; join anything else here.</div>
       <div class="row"><select id="jWith" style="flex:1;min-width:0"></select><button id="jBtn">Join</button>${links.length > 1 ? '<button id="jSplit">Show separately</button>' : ""}</div><div class="note" id="jMsg"></div></div></div>
+    <h2>Your notes and scan</h2><div class="grid"><div class="card"><h3>Owner, room and purpose</h3><div class="note">Kept in data/devices.json on this server only.</div>
+      <div class="row"><input id="lOwner" placeholder="Owner" style="flex:1;min-width:80px"><input id="lRoom" placeholder="Room" style="flex:1;min-width:80px"><input id="lPurpose" placeholder="Purpose" style="flex:1;min-width:80px"><button id="lSave">Save</button></div><div class="note" id="lMsg"></div></div>
+      <div class="card"><h3>Light scan</h3><div class="note">Tries about 20 common ports on this device, one at a time, and asks it once what it offers. Takes under a minute. It never runs by itself.</div>
+      <div class="row"><button id="scanBtn">Scan this device</button></div><div class="note" id="scanOut"></div></div></div>
     <h2>Events</h2><table><tbody id="cev"></tbody></table>`, "client" + c.device + links.length);
   $("#cname").textContent = name;
   $("#cpill").innerHTML = up.length > 1 ? `<span class="pill good">${up.length} connections</span>` : up.length ? '<span class="pill good">connected</span>' : '<span class="pill unk">offline</span>';
@@ -639,12 +671,24 @@ async function pageClient(mac) {
     <span>Since connect</span><span>↓ ${fmtBytes(v.tx_bytes)} ↑ ${fmtBytes(v.rx_bytes)}</span>
     <span>Connected for</span><span>${fmtDur(v.connected_s)}</span>
     <span>First / last seen</span><span>${fmtTime(l.first_seen)} / ${on ? "now" : fmtTime(l.last_seen)}</span></div></div>`; }).join("")
-    + `<div class="card"><h3>Device</h3><div class="kv" style="margin-top:8px"><span>Type</span><span>${esc(TYPE_LABEL[type] || type)}</span><span>Router name</span><span>${esc(c.name || "–")}</span><span>Read from router</span><span>${c.snapshot_ts ? fmtClock(c.snapshot_ts) : "–"}</span></div></div>`;
+    + profileCard(c.profile, c, type);
+  if ($("#known")) $("#known").onclick = async () => { await post(`/api/clients/${encodeURIComponent(links[0].mac)}/accept`); render(true); };
+  $("#scanBtn").disabled = c.scanning || !up.length; $("#scanBtn").textContent = c.scanning ? "Scanning…" : "Scan this device";
+  if (!S.scanError) $("#scanOut").innerHTML = c.scanning ? "Checking one port at a time…" : up.length || c.profile.scan ? scanResult(c.profile.scan) : "The device has to be connected.";
+  if (c.scanning) { clearTimeout(S.scanTimer); S.scanTimer = setTimeout(() => { if (parseHash()[0] === "client") render(true); }, 2000); }
   if (fresh) {
     const again = () => { $("#page").dataset.key = ""; render(true); }, path = `/api/clients/${encodeURIComponent(links[0].mac)}`;
     $("#eName").value = c.custom_name || ""; $("#eName").placeholder = c.name || "Name"; $("#eType").value = type || "unknown";
     $("#eSave").onclick = async () => { await post(path, { name: $("#eName").value, type: $("#eType").value }); again(); };
     $("#eReset").onclick = async () => { await post(path, { name: "", type: "" }); again(); };
+    for (const [id, k] of [["lOwner", "owner"], ["lRoom", "room"], ["lPurpose", "purpose"]]) $("#" + id).value = c.profile.labels[k] || "";
+    $("#lSave").onclick = async () => { try { await post(path + "/labels", { owner: $("#lOwner").value, room: $("#lRoom").value, purpose: $("#lPurpose").value }); $("#lMsg").textContent = "Saved."; } catch { $("#lMsg").textContent = "Could not save. Check data/devices.json on the server."; } };
+    S.scanError = false;
+    $("#scanBtn").onclick = async () => {
+      const r = await fetch(path + "/scan", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      S.scanError = !r.ok; if (!r.ok) { $("#scanOut").textContent = (await r.json()).detail; return; }
+      render(true);
+    };
     const others = groupDevices(await api("/api/clients?minutes=1")).filter(o => o.device !== c.device).sort((a, b) => (a.name || "~").localeCompare(b.name || "~"));
     $("#jWith").innerHTML = `<option value="">Choose an entry…</option>` + others.map(o => `<option value="${esc(o.mac)}">${esc(o.name || "(no name)")} · ${esc(linkName(o))} · ${esc(o.ip || o.mac)}</option>`).join("");
     $("#jBtn").onclick = async () => { if (!$("#jWith").value) { $("#jMsg").textContent = "Choose an entry first."; return; } await post(path + "/join", { with: $("#jWith").value }); again(); };
@@ -795,9 +839,15 @@ async function pageSettings() {
       <div class="note">Change these with the .env file next to the program (see .env.example) and restart it.</div>
       <div class="row"><button id="sPause">Pause router polling 30 min</button><button id="sResume">Resume</button></div></div>
     <div class="card"><h3>Live view</h3><div class="note">Live streams ping results every second and router data every 10 seconds while a page with Live selected is open. It returns to normal polling 15 seconds after you leave Live.</div></div></div>
+    <h2>Device details</h2><div class="card"><div class="note" id="mkInfo"></div><div class="row"><button id="mkBtn">Download maker list</button><span class="muted" id="mkMsg"></span></div></div>
     <h2>Phones</h2><div class="card"><div id="phones"></div><div class="row" id="pairrow"></div></div>
     <h2>Device names and icons</h2><div class="note">Set your own name and icon for any device. Leave the name empty to use the router's name.</div><table id="ov"></table>`, "settings");
   if (fresh) { $("#sPause").onclick = () => post("/api/pause?minutes=30").then(() => render(true)); $("#sResume").onclick = () => post("/api/resume").then(() => render(true)); }
+  const mk = S.status.makers, heard = S.status.listening;
+  $("#mkInfo").innerHTML = `${mk.entries ? `Maker list: ${mk.entries.toLocaleString()} entries, downloaded ${fmtTime(mk.updated)}.` : "The maker of each device is looked up in a public list (about 3 MB from wireshark.org). It is fetched only when you press the button, and no address from your home is sent."}<br>
+    Listening for what devices announce: ${heard.length ? esc(heard.join(", ")) : "not active"}. Nothing is sent to them.`;
+  if (fresh) $("#mkBtn").onclick = async () => { $("#mkBtn").disabled = true; $("#mkMsg").textContent = "Downloading…";
+    try { await post("/api/makers/update", {}); $("#mkMsg").textContent = "Done."; render(true); } catch { $("#mkMsg").textContent = "Could not download it. This works only on the computer that runs the server, with Internet."; } $("#mkBtn").disabled = false; };
   const drawPhones = async () => {
     const p = await api("/api/paired");
     $("#phones").innerHTML = (p.devices.map(d => `<div class="row" style="margin-bottom:6px">${svgIcon("phone")} <b>${esc(d.name)}</b> <span class="muted">paired ${fmtTime(d.paired)}</span>${p.here ? `<button data-id="${esc(d.id)}">Remove</button>` : ""}</div>`).join("") || '<div class="note">No phone is paired yet.</div>')

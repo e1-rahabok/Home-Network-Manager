@@ -16,7 +16,11 @@ from .access import COOKIE, Pairing, is_loopback, local_name
 from .collector import Collector
 from .config import Settings
 from .devices import RULES
+from .listen import Listener
+from .makers import Makers
 from .notify import Notifier, wanted
+from .profiles import Labels, profile
+from .scan import Refused, Scanner
 from .store import Store
 
 STATIC = Path(__file__).parent / "static"
@@ -50,17 +54,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     col = Collector(s, store)
     notifier = Notifier(s, store)
     pairing = Pairing(store)
+    makers = Makers(s.db_path.parent / "makers.txt")
+    labels = Labels(s.db_path.parent / "devices.json")
+    listener = Listener(s.router_url, col)
+    scanner = Scanner(col)
 
     @asynccontextmanager
     async def lifespan(app):
         col.start()
         notifier.start()
+        listener.start()
         yield
+        listener.stop()
         notifier.stop()
         col.stop()
 
     app = FastAPI(title="Home Network Manager", lifespan=lifespan, docs_url=None, redoc_url=None)
     app.state.collector = col
+    app.state.scanner = scanner
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
     def on_this_computer(request: Request) -> bool:
@@ -133,6 +144,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             html = html.replace(f"/static/{f}", f"/static/{f}?v={(STATIC / f).stat().st_mtime_ns}")
         return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
 
+    def new_devices() -> list[dict]:
+        new = store.new_devices()
+        return [{"mac": r["mac"], "name": r["custom_name"] or r["name"], "online": bool(r["online"]), "ts": new[r["mac"]]}
+                for r in (store.clients() if new else []) if r["mac"] in new]
+
     @app.get("/api/status")
     def status():
         return {
@@ -147,6 +163,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "ping_ts": col.ping_last_ts,
             "dns_ms": col.dns_ms,
             "device_types": DEVICE_TYPES,
+            "new_devices": new_devices(),
+            "makers": makers.status(),
+            "listening": listener.active,
             "switch": load_switch(s.db_path.parent / "switch.json"),
         }
 
@@ -165,7 +184,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         rows = store.clients()
         traffic = store.client_traffic(since(minutes))
         live = {c["mac"]: c for c in (col.last or {}).get("clients", [])}
+        facts, own, new = store.facts(), labels.all(), store.new_devices()
+        devices: dict[str, list[dict]] = {}
         for r in rows:
+            devices.setdefault(r["device"], []).append(r)
+        profiles = {d: profile(links, facts, makers, own) for d, links in devices.items()}
+        for r in rows:
+            r["profile"], r["new"] = profiles[r["device"]], r["mac"] in new
             r.update(traffic.get(r["mac"], {"up_bytes": None, "down_bytes": None}))
             r["live"] = live.get(r["mac"])
             if r.get("custom_name"):
@@ -187,11 +212,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             r["live"] = live.get(r["mac"])
             r["history"] = store.client_history(r["mac"], since(minutes))
         links.sort(key=lambda r: (not r["online"], not r["wired"]))
+        new = store.new_devices()
         named = next((r for r in links if r["custom_name"]), row)
         typed = next((r for r in links if r["custom_type"]), row)
         events = sorted((e for r in links for e in store.events(limit=200, subject=r["mac"])),
                         key=lambda e: -e["ts"])[:200]
-        return {"device": row["device"], "name": links[0]["name"] or row["name"], "type": links[0]["type"],
+        return {"profile": profile(links, store.facts(), makers, labels.all()), "new": any(r["mac"] in new for r in links),
+                "scanning": scanner.running in {r["mac"] for r in links},
+                "device": row["device"], "name": links[0]["name"] or row["name"], "type": links[0]["type"],
                 "custom_name": named["custom_name"], "custom_type": typed["custom_type"],
                 "online": any(r["online"] for r in links), "snapshot_ts": col.last_ts, "links": links, "events": events}
 
@@ -217,6 +245,37 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             col.mark_devices(col.last)
         return {"ok": True}
 
+    @app.post("/api/clients/{mac}/accept")
+    def accept(mac: str):
+        store.accept_devices(entries(mac))
+        return {"ok": True}
+
+    @app.post("/api/clients/{mac}/labels")
+    def set_labels(mac: str, body: dict = Body(...)):
+        try:
+            labels.set(entries(mac), body)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(500, f"{labels.path.name} could not be saved: {exc}")
+        return {"ok": True}
+
+    @app.post("/api/clients/{mac}/scan")
+    def scan(mac: str, body: dict = Body(...)):  # the JSON body stops other websites from starting a scan
+        macs = entries(mac)
+        online = [r["mac"] for r in store.clients() if r["mac"] in macs and r["online"]]
+        try:
+            scanner.start(online[0] if online else mac.upper())
+        except Refused as exc:
+            raise HTTPException(409, str(exc))
+        return {"ok": True}
+
+    @app.post("/api/makers/update")
+    def update_makers(request: Request, body: dict = Body(...)):
+        only_here(request)
+        try:
+            return makers.update()
+        except (OSError, ValueError) as exc:  # requests' errors are OSErrors
+            raise HTTPException(502, f"The maker list could not be downloaded: {exc.__class__.__name__}")
+
     @app.post("/api/clients/{mac}")
     def set_client(mac: str, body: dict = Body(...)):
         type_ = body.get("type") or None
@@ -225,6 +284,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         name = (body.get("name") or "").strip()[:64] or None
         for m in entries(mac):
             store.set_override(m, name, type_)
+        if name:  # naming a device means it is recognised
+            store.accept_devices(entries(mac))
         if col.last:
             col.apply_overrides(col.last)
         return {"ok": True}
