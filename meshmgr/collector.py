@@ -44,6 +44,7 @@ class Collector:
             self.mark_devices(self.last)
         self.own = own_details()
         self.log_tried = 0.0
+        self.empty_answers = 0
         self.log_read: float | None = store.get_kv("router_log_read")
         self.log_error: str | None = None
         self.status = "starting"
@@ -293,6 +294,12 @@ class Collector:
             self.router.logout()
 
         snap = normalise(raw)
+        # Now and then the router answers once with no units at all while the mesh is fine. Wait for a second such answer.
+        self.empty_answers = 0 if snap["nodes"] else self.empty_answers + 1
+        if self.empty_answers == 1 and (self.last or {}).get("nodes"):
+            self.status = "the router returned an empty list once; keeping the last reading until the next one"
+            self.store.add_poll(ts, False, "empty", None, time.monotonic() - t0)
+            return
         ev.settle(self.last, snap)
         self._mark_answering(snap, ts)
         for n in snap["nodes"]:
