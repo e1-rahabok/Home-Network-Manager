@@ -100,6 +100,15 @@ def test_guard_allows_only_the_band_steering_switch():
             _guard([bad])
 
 
+def test_guard_allows_only_the_5ghz_name():
+    act = lambda *attrs, stack="2,0,0,0,0,0": TPLinkEXClient.ActItem("so", "DEV2_ADT_WIFI_COMMON", stack=stack, attrs=list(attrs))
+    _guard([act('"primarySSID":"Home"')])
+    for bad in (act(), act('"primarySSID":""'), act('"primaryPSK":"x"'), act('"primarySSID":"Home","primaryEnable":"0"'),
+                act('"primarySSID":"Home"', '"primaryEnable":"0"'), act('"primarySSID":"Home"', stack="1,0,0,0,0,0")):
+        with pytest.raises(ReadOnlyViolation):
+            _guard([bad])
+
+
 def test_guard_allows_reads():
     _guard([TPLinkEXClient.ActItem("gl", "DEV2_WIFI_APDEV"), TPLinkEXClient.ActItem("go", "DEV2_DEV_INFO"),
             TPLinkEXClient.ActItem("cgi", "/cgi/logout")])

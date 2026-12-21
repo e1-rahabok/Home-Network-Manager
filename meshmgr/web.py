@@ -1,4 +1,4 @@
-"""Dashboard and JSON API. The controls affect this server only, except the Band Steering switch, which changes the router."""
+"""Dashboard and JSON API. The controls affect this server only, except Band Steering and the 5 GHz name, which change the router."""
 from __future__ import annotations
 
 import asyncio
@@ -376,6 +376,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except NotChanged as exc:
             raise HTTPException(409, str(exc))
         return {"band_steering": body["on"]}
+
+    @app.post("/api/router/one-name")
+    def one_name(request: Request, body: dict = Body(...)):
+        only_here(request)
+        try:
+            col.use_one_name()
+        except NotChanged as exc:
+            raise HTTPException(409, str(exc))
+        return {"ok": True}
 
     @app.post("/api/poll")
     def poll_now():

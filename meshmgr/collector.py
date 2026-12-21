@@ -257,8 +257,24 @@ class Collector:
         self.store.set_kv("router_log_read", ts)
 
     def set_band_steering(self, on: bool) -> None:
-        """Turn Band Steering on or off, and read it back. Raises NotChanged unless the router confirms it."""
-        word = "on" if on else "off"
+        self._change(f"Band Steering turned {'on' if on else 'off'}", lambda r: r.band_steering(),
+                     lambda now: now is on, lambda r, now: r.set_band_steering(on))
+        if self.last:
+            self.last["band_steering"] = on
+        self._wake.set()
+
+    def use_one_name(self) -> None:
+        """Give 5 GHz the same name as 2.4 GHz. The router splits the names when Band Steering is turned off."""
+        def read(r):
+            names = r.wifi_names()
+            return names if r.band_steering() is False and {"2.4GHz", "5GHz"} <= names.keys() else None
+
+        self._change("5 GHz given the same name as 2.4 GHz", read, lambda n: n is not None and n["2.4GHz"] == n["5GHz"],
+                     lambda r, n: r.set_5ghz_name(n["2.4GHz"]))
+        self._wake.set()
+
+    def _change(self, what: str, read, done, send) -> None:
+        """Change one router setting and read it back. Raises NotChanged unless the router confirms it."""
         with self._session:
             password = self.s.password()
             if not password or time.time() < self.blocked_until:
@@ -272,14 +288,14 @@ class Collector:
                 try:
                     self.router.login()
                     try:
-                        now = self.router.band_steering()
-                        if now is on:
+                        now = read(self.router)
+                        if done(now):
                             break
                         if now is None and not sent:
-                            raise NotChanged("The router did not say whether Band Steering is on, so nothing was changed.")
+                            raise NotChanged("The router's current setting does not allow this, or could not be read. Nothing was changed.")
                         if not sent:
                             sent = True  # sent once only, even when the answer is lost
-                            self.router.set_band_steering(on)
+                            send(self.router, now)
                     finally:
                         self.router.logout()
                 except NotChanged:
@@ -291,18 +307,15 @@ class Collector:
                     if not sent:
                         raise NotChanged("Someone is signed in to the router's own page. Sign out there and try again.") from exc
                 except Exception as exc:  # noqa: BLE001
-                    log.warning("band steering, attempt %d: %s", attempt + 1, exc)
+                    log.warning("changing a setting, attempt %d: %s", attempt + 1, exc)
                     if not sent:
                         raise NotChanged(f"The router could not be reached: {exc.__class__.__name__}") from exc
             else:
                 self.store.add_event("warning", "setting_unconfirmed", "router",
-                                     f"Band Steering was set to {word}, but the router has not confirmed it", time.time())
-                raise NotChanged(f"Band Steering was set to {word}, but the router has not confirmed it yet.")
+                                     f"{what} from this site, but the router has not confirmed it", time.time())
+                raise NotChanged("The change was sent, but the router has not confirmed it.")
             if sent:
-                self.store.add_event("info", "setting_changed", "router", f"Band Steering turned {word} from this site", time.time())
-        if self.last:
-            self.last["band_steering"] = on
-        self._wake.set()
+                self.store.add_event("info", "setting_changed", "router", f"{what} from this site", time.time())
 
     def poll_once(self) -> None:
         with self._session:
