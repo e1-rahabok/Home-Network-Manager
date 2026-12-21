@@ -1,11 +1,12 @@
-"""Read-only client for the HB710 web API.
+"""Client for the HB710 web API: reads, and one setting it may change (Band Steering).
 
 The HB710 ISP firmware speaks TP-Link's "cgi_gdpr" protocol (RSA-signed, AES-CBC
 encrypted JSON acts), the same one the `tplinkrouterc6u` library implements as
 TPLinkEXClient. We reuse its crypto and transport, and put a guard in front of it
 so this program can only *read*: every act must be a get (go), get-list (gl) or
-get-subtree (gs). Set, add, delete and operation acts (reboot, upgrade, ...) raise
-ReadOnlyViolation before anything is sent.
+get-subtree (gs). The one exception is turning Band Steering on or off, in exactly the
+form the web admin sends it. Every other set, add, delete and operation act (reboot,
+upgrade, ...) raises ReadOnlyViolation before anything is sent.
 
 The router allows one admin web session. Logging in throws out whoever is in the
 web admin, so each poll first asks /cgi/getBusy; if someone is logged in we skip
@@ -27,6 +28,9 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 READ_OPS = {"go", "gl", "gs"}
 ALLOWED_CGI = {"/cgi/logout"}
+BAND_STEERING = "DEV2_WIFI_BANDSTEERING"
+ROOT = "0,0,0,0,0,0"
+ALLOWED_SETS = {(BAND_STEERING, ROOT, ROOT, (f'"enable":"{v}"',)) for v in "01"}
 
 
 class ReadOnlyViolation(RuntimeError):
@@ -51,7 +55,9 @@ def _guard(acts) -> None:
             continue
         if act.type == "cgi" and act.oid in ALLOWED_CGI:
             continue
-        raise ReadOnlyViolation(f"refusing '{act.type}' on {act.oid}: this tool is read-only")
+        if act.type == "so" and (act.oid, act.stack, act.pstack, tuple(act.attrs)) in ALLOWED_SETS:
+            continue
+        raise ReadOnlyViolation(f"refusing '{act.type}' on {act.oid}: this tool may not change that")
 
 
 def _read_only(cls):
@@ -148,6 +154,15 @@ class HB710:
             return None
         rows = data if isinstance(data, list) else [data]
         return [r for r in rows if isinstance(r, dict)]
+
+    def band_steering(self) -> bool | None:
+        value = ((self.read(BAND_STEERING, "go", ["enable"]) or [{}])[0]).get("enable")
+        return {"1": True, "0": False}.get(str(value))
+
+    def set_band_steering(self, on: bool) -> None:
+        if self.client is None:
+            raise RuntimeError("not logged in")
+        self.client.req_act([self.client.ActItem("so", BAND_STEERING, attrs=[f'"enable":"{int(on)}"'])])
 
     def read_log(self) -> str:
         """The System Log as text, loaded the way the web admin's own log page does. Both paths are fixed, plain GETs."""

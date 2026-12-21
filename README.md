@@ -1,6 +1,6 @@
 # Home Network Manager
 
-An on-premise, read-only monitor for a TP-Link HB710 (ISP firmware) EasyMesh network.
+An on-premise monitor for a TP-Link HB710 (ISP firmware) EasyMesh network.
 It runs on your home LAN only. The only things it sends to the Internet are its ping and DNS checks, plus one
 public file it downloads once a month (see Device details).
 
@@ -38,7 +38,7 @@ Pages:
   read once a minute, so a drop shorter than that can be missed
 - **Firmware**: versions per node, mismatch, auto-upgrade attempts, version history
 - **Diagnostics**: ping loss and latency to the router, each node and the Internet; router poll log; raw router data
-- **Settings**: your own names and icons for devices
+- **Settings**: your own names and icons for devices, and the Band Steering switch
 
 Time range: **Live**, 15 min, 1 hour, 6 hours, 24 hours, 7 days, 30 days. Live streams ping results every
 second and router data every 10 seconds while a page with Live selected is open; otherwise the server
@@ -46,8 +46,9 @@ pings every 15 s and reads the router every 60 s.
 
 ## Safety
 
-- **Read-only.** Every request to the router goes through a guard that only allows reads
-  (`go`, `gl`, `gs`) and logout, plus two fixed page reads for the System Log. Settings changes, reboots and firmware upgrades are refused
+- **Read-only, with one exception.** Every request to the router goes through a guard that only allows reads
+  (`go`, `gl`, `gs`) and logout, plus two fixed page reads for the System Log. The exception is Band Steering on or off, from a
+  button in Settings that asks first and works only on the computer that runs the server. Other settings changes, reboots and firmware upgrades are refused
   in code before anything is sent (`meshmgr/router.py`, tested in `tests/`).
 - **Only vetted objects.** The server reads only router objects that have been checked on a live
   HB710 (`SAFE_OBJECTS` in `meshmgr/parse.py`). Reading the legacy `WIFI_RADIO_STATS` object made the
@@ -137,7 +138,6 @@ shown in the dashboard to map new fields.
 
 ## Not in this version
 
-- Starting firmware upgrades or changing settings. It is read-only on purpose; any action
-  like that would be added later behind an explicit confirmation.
+- Starting firmware upgrades or changing settings other than Band Steering.
 - An iPhone app. For other phones, alerts can go through [ntfy](https://ntfy.sh); that is off until
   `NTFY_URL` and `NTFY_TOPIC` are set in `.env`.

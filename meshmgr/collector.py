@@ -25,7 +25,12 @@ LIVE_ROUTER_S = 10
 LIVE_PING_S = 1
 NORMAL_PING_S = 15
 LOG_EVERY_S = 300  # the router keeps its log for hours, so there is no need to fetch it every minute
+CONFIRM_TRIES, CONFIRM_WAIT_S = 6, 5  # the router restarts its Wi-Fi after a change, so reading it back can take a while
 MONITOR_GAP_S = 90  # no pings for this long means this computer slept, not that the mesh was down
+
+
+class NotChanged(RuntimeError):
+    """A setting could not be changed, or it is not certain that it was."""
 
 
 class Collector:
@@ -57,6 +62,7 @@ class Collector:
         self.ping_last_ts: float | None = None
         self.dns_ms: float | None = None
         self.poll_seconds_last: float | None = None
+        self._session = threading.Lock()  # the router has one admin session: a poll and a change never overlap
         self._stop = threading.Event()
         self._wake = threading.Event()
 
@@ -250,7 +256,59 @@ class Collector:
         self.log_read, self.log_error = ts, None
         self.store.set_kv("router_log_read", ts)
 
+    def set_band_steering(self, on: bool) -> None:
+        """Turn Band Steering on or off, and read it back. Raises NotChanged unless the router confirms it."""
+        word = "on" if on else "off"
+        with self._session:
+            password = self.s.password()
+            if not password or time.time() < self.blocked_until:
+                raise NotChanged("The saved router password is missing or was rejected.")
+            if self.router is None or self.router.password != password:
+                self.router = HB710(self.s.router_url, self.s.username, password, self.s.verify_tls)
+            sent = False
+            for attempt in range(CONFIRM_TRIES):
+                if attempt:
+                    time.sleep(CONFIRM_WAIT_S)
+                try:
+                    self.router.login()
+                    try:
+                        now = self.router.band_steering()
+                        if now is on:
+                            break
+                        if now is None and not sent:
+                            raise NotChanged("The router did not say whether Band Steering is on, so nothing was changed.")
+                        if not sent:
+                            sent = True  # sent once only, even when the answer is lost
+                            self.router.set_band_steering(on)
+                    finally:
+                        self.router.logout()
+                except NotChanged:
+                    raise
+                except WrongPassword as exc:
+                    self.blocked_until = time.time() + WRONG_PASSWORD_BACKOFF_S
+                    raise NotChanged("The router rejected the saved password.") from exc
+                except RouterBusy as exc:
+                    if not sent:
+                        raise NotChanged("Someone is signed in to the router's own page. Sign out there and try again.") from exc
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("band steering, attempt %d: %s", attempt + 1, exc)
+                    if not sent:
+                        raise NotChanged(f"The router could not be reached: {exc.__class__.__name__}") from exc
+            else:
+                self.store.add_event("warning", "setting_unconfirmed", "router",
+                                     f"Band Steering was set to {word}, but the router has not confirmed it", time.time())
+                raise NotChanged(f"Band Steering was set to {word}, but the router has not confirmed it yet.")
+            if sent:
+                self.store.add_event("info", "setting_changed", "router", f"Band Steering turned {word} from this site", time.time())
+        if self.last:
+            self.last["band_steering"] = on
+        self._wake.set()
+
     def poll_once(self) -> None:
+        with self._session:
+            self._poll()
+
+    def _poll(self) -> None:
         ts = time.time()
         t0 = time.monotonic()
         if ts < self.paused_until:

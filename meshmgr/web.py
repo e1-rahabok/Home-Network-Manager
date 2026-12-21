@@ -1,4 +1,4 @@
-"""Dashboard and JSON API. Read-only towards the router; the controls only affect this server."""
+"""Dashboard and JSON API. The controls affect this server only, except the Band Steering switch, which changes the router."""
 from __future__ import annotations
 
 import asyncio
@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .access import COOKIE, Pairing, is_loopback, local_name
 from .backup import Backup
-from .collector import Collector
+from .collector import Collector, NotChanged
 from .config import Settings
 from .devices import RULES
 from .listen import Listener
@@ -365,6 +365,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def resume():
         col.resume()
         return {"ok": True}
+
+    @app.post("/api/router/band-steering")
+    def band_steering(request: Request, body: dict = Body(...)):
+        only_here(request)
+        if not isinstance(body.get("on"), bool):
+            raise HTTPException(400, "send on: true or false")
+        try:
+            col.set_band_steering(body["on"])
+        except NotChanged as exc:
+            raise HTTPException(409, str(exc))
+        return {"band_steering": body["on"]}
 
     @app.post("/api/poll")
     def poll_now():

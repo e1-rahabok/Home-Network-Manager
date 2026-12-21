@@ -437,7 +437,7 @@ function renderStatus() {
   const s = S.status; if (!s) return;
   $("#status").innerHTML = `${s.live ? '<span class="livedot"></span><b>Live</b> · ' : ""}${esc(s.status)}${s.snapshot_ts ? ` · router data ${ago(s.snapshot_ts)}` : ""}`;
   $("#pauseBtn").textContent = s.paused_until && s.paused_until * 1000 > Date.now() ? "Resume" : "Pause 30 min";
-  $("#navfoot").innerHTML = `Router ${esc(s.router)}<br>Polling every ${s.poll_seconds}s${isLive() ? " (10s live)" : ""}<br>Read-only · LAN only`;
+  $("#navfoot").innerHTML = `Router ${esc(s.router)}<br>Polling every ${s.poll_seconds}s${isLive() ? " (10s live)" : ""}<br>LAN only`;
 }
 
 const parseHash = () => { const h = location.hash.replace(/^#\/?/, "").split("/"); return [h[0] || "overview", decodeURIComponent(h[1] || "")]; };
@@ -928,15 +928,30 @@ async function pageSettings() {
   const all = await api("/api/clients?minutes=60");
   const fresh = setPage(`<div class="grid"><div class="card"><h3>Server</h3><div class="kv" style="margin-top:8px">
       <span>Router</span><span>${esc(S.status.router)}</span><span>Router polling</span><span>every ${S.status.poll_seconds}s, every 10s in Live view</span>
-      <span>Ping</span><span>every 15s, every second in Live view</span><span>Access</span><span>read-only; LAN only</span></div>
+      <span>Ping</span><span>every 15s, every second in Live view</span><span>Access</span><span>LAN only; Band Steering is the only router setting it can change</span></div>
       <div class="note">Change these with the .env file next to the program (see .env.example) and restart it.</div>
       <div class="row"><button id="sPause">Pause router polling 30 min</button><button id="sResume">Resume</button></div></div>
     <div class="card"><h3>Live view</h3><div class="note">Live streams ping results every second and router data every 10 seconds while a page with Live selected is open. It returns to normal polling 15 seconds after you leave Live.</div></div></div>
+    <h2>Router Wi-Fi</h2><div class="card"><div class="kv"><span>Band Steering</span><span id="bsNow"></span></div>
+      <div class="note">With this on, the mesh tells devices which band to use, and may also push them between units. Changing it restarts the Wi-Fi for a moment.</div>
+      <div class="row"><button id="bsBtn"></button><span class="muted" id="bsMsg"></span></div></div>
     <h2>Device details</h2><div class="card"><div class="note" id="mkInfo"></div><div class="row"><button id="mkBtn">Update now</button><span class="muted" id="mkMsg"></span></div></div>
     <h2>Backup</h2><div class="card"><div class="note" id="bkInfo"></div></div>
     <h2>Phones</h2><div class="card"><div id="phones"></div><div class="row" id="pairrow"></div></div>
     <h2>Device names and icons</h2><div class="note">Set your own name and icon for any device. Leave the name empty to use the router's name.</div><table id="ov"></table>`, "settings");
   if (fresh) { $("#sPause").onclick = () => post("/api/pause?minutes=30").then(() => render(true)); $("#sResume").onclick = () => post("/api/resume").then(() => render(true)); }
+  const bs = S.status.snapshot?.band_steering;
+  $("#bsNow").innerHTML = bs == null ? '<span class="muted">not known yet</span>' : bs ? "on" : "off";
+  $("#bsBtn").hidden = bs == null; $("#bsBtn").textContent = bs ? "Turn off" : "Turn on";
+  $("#bsBtn").onclick = async () => {
+    if (!confirm(`Turn Band Steering ${bs ? "off" : "on"}? Every device loses Wi-Fi for a moment.`)) return;
+    $("#bsBtn").disabled = true; $("#bsMsg").textContent = "Changing it, up to a minute…";
+    try {
+      const r = await fetch("/api/router/band-steering", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ on: !bs }) });
+      $("#bsMsg").textContent = r.ok ? "Done. The router confirmed it." : (await r.json()).detail;
+    } catch { $("#bsMsg").textContent = "The connection dropped. Wait a minute, then check the state shown here."; }
+    $("#bsBtn").disabled = false; render(true);
+  };
   const bk = S.status.backup;
   $("#bkInfo").innerHTML = `Names, icons, joined entries and known devices are copied to data/labels.json when they change, and come back by themselves if the database is lost. History and logs are not backed up.<br>
     ${bk.dir ? `Zips of the private files go to ${esc(bk.dir)} after each change. ${bk.last ? `Last one: ${esc(bk.last.name)}, ${ago(bk.last.ts)}.` : "None made yet."}${bk.left_out.length ? ` Left out because it holds a password or key: ${esc(bk.left_out.join(", "))}.` : ""}` : "To also get a zip in another folder after each change, set BACKUP_DIR in .env."}${bk.error ? `<br><span class="bad">The last backup failed: ${esc(bk.error)}</span>` : ""}`;
