@@ -89,6 +89,17 @@ def test_guard_blocks_writes(op, oid):
         _guard([TPLinkEXClient.ActItem(op, oid)])
 
 
+def test_guard_allows_only_the_band_steering_switch():
+    act = TPLinkEXClient.ActItem
+    _guard([act("so", "DEV2_WIFI_BANDSTEERING", attrs=['"enable":"0"'])])
+    for bad in (act("so", "DEV2_WIFI_BANDSTEERING"), act("so", "DEV2_WIFI_BANDSTEERING", attrs=['"enable":"2"']),
+                act("so", "DEV2_WIFI_BANDSTEERING", attrs=['"enable":"0"', '"x":"1"']),
+                act("so", "DEV2_WIFI_BANDSTEERING", stack="1,0,0,0,0,0", attrs=['"enable":"0"']),
+                act("so", "DEV2_X_TP_EASYMESH", attrs=['"enable":"0"'])):
+        with pytest.raises(ReadOnlyViolation):
+            _guard([bad])
+
+
 def test_guard_allows_reads():
     _guard([TPLinkEXClient.ActItem("gl", "DEV2_WIFI_APDEV"), TPLinkEXClient.ActItem("go", "DEV2_DEV_INFO"),
             TPLinkEXClient.ActItem("cgi", "/cgi/logout")])

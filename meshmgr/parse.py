@@ -29,6 +29,7 @@ OBJECTS: dict[str, str] = {
     "DEV2_WIFI_DE_RADIO": "gl",            # per node radio: channel utilisation, noise
     "DEV2_WIFI_DE_BSS": "gl",              # SSIDs per radio
     "DEV2_WIFI_DE_STA": "gl",              # connected Wi-Fi stations: bytes, retries, speeds
+    "DEV2_WIFI_BANDSTEERING": "go",        # Band Steering on or off, as the web admin's Wireless page reads it
     "DEV2_WIFI_APDEV_MEMSTATUS": "gl",     # memory per node
     "DEV2_ETH_INTF": "gl",                 # main unit's own Ethernet ports and speeds (its web admin reads this on every page)
 }
@@ -373,4 +374,5 @@ def normalise(raw: dict) -> dict:
             c["down_kbps"] = down
             c["up_kbps"] = up
     snap["clients"] = [c for n in nodes for c in n.get("client_list", [])]
+    snap["band_steering"] = {"1": True, "0": False}.get(str((rows(raw, "DEV2_WIFI_BANDSTEERING") or [{}])[0].get("enable")))
     return snap
