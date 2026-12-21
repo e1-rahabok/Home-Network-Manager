@@ -928,13 +928,13 @@ async function pageSettings() {
   const all = await api("/api/clients?minutes=60");
   const fresh = setPage(`<div class="grid"><div class="card"><h3>Server</h3><div class="kv" style="margin-top:8px">
       <span>Router</span><span>${esc(S.status.router)}</span><span>Router polling</span><span>every ${S.status.poll_seconds}s, every 10s in Live view</span>
-      <span>Ping</span><span>every 15s, every second in Live view</span><span>Access</span><span>LAN only; Band Steering is the only router setting it can change</span></div>
+      <span>Ping</span><span>every 15s, every second in Live view</span><span>Access</span><span>LAN only; Band Steering and the 5 GHz name are the only router settings it can change</span></div>
       <div class="note">Change these with the .env file next to the program (see .env.example) and restart it.</div>
       <div class="row"><button id="sPause">Pause router polling 30 min</button><button id="sResume">Resume</button></div></div>
     <div class="card"><h3>Live view</h3><div class="note">Live streams ping results every second and router data every 10 seconds while a page with Live selected is open. It returns to normal polling 15 seconds after you leave Live.</div></div></div>
     <h2>Router Wi-Fi</h2><div class="card"><div class="kv"><span>Band Steering</span><span id="bsNow"></span></div>
-      <div class="note">With this on, the mesh tells devices which band to use, and may also push them between units. Changing it restarts the Wi-Fi for a moment.</div>
-      <div class="row"><button id="bsBtn"></button><span class="muted" id="bsMsg"></span></div></div>
+      <div class="note">With this on, the mesh tells devices which band to use, and may also push them between units. When it is turned off the router gives 5 GHz its own name; the second button gives both bands one name again. Each change restarts the Wi-Fi for a moment.</div>
+      <div class="row"><button id="bsBtn"></button><button id="oneBtn">Use one name for 2.4 and 5 GHz</button><span class="muted" id="bsMsg"></span></div></div>
     <h2>Device details</h2><div class="card"><div class="note" id="mkInfo"></div><div class="row"><button id="mkBtn">Update now</button><span class="muted" id="mkMsg"></span></div></div>
     <h2>Backup</h2><div class="card"><div class="note" id="bkInfo"></div></div>
     <h2>Phones</h2><div class="card"><div id="phones"></div><div class="row" id="pairrow"></div></div>
@@ -943,15 +943,19 @@ async function pageSettings() {
   const bs = S.status.snapshot?.band_steering;
   $("#bsNow").innerHTML = bs == null ? '<span class="muted">not known yet</span>' : bs ? "on" : "off";
   $("#bsBtn").hidden = bs == null; $("#bsBtn").textContent = bs ? "Turn off" : "Turn on";
-  $("#bsBtn").onclick = async () => {
-    if (!confirm(`Turn Band Steering ${bs ? "off" : "on"}? Every device loses Wi-Fi for a moment.`)) return;
-    $("#bsBtn").disabled = true; $("#bsMsg").textContent = "Changing it, up to a minute…";
+  $("#oneBtn").hidden = bs !== false;
+  const change = async (path, body, question) => {
+    if (!confirm(`${question} Every device loses Wi-Fi for a moment.`)) return;
+    const buttons = [$("#bsBtn"), $("#oneBtn")];
+    buttons.forEach(b => b.disabled = true); $("#bsMsg").textContent = "Changing it, up to a minute…";
     try {
-      const r = await fetch("/api/router/band-steering", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ on: !bs }) });
+      const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       $("#bsMsg").textContent = r.ok ? "Done. The router confirmed it." : (await r.json()).detail;
     } catch { $("#bsMsg").textContent = "The connection dropped. Wait a minute, then check the state shown here."; }
-    $("#bsBtn").disabled = false; render(true);
+    buttons.forEach(b => b.disabled = false); render(true);
   };
+  $("#bsBtn").onclick = () => change("/api/router/band-steering", { on: !bs }, `Turn Band Steering ${bs ? "off" : "on"}?`);
+  $("#oneBtn").onclick = () => change("/api/router/one-name", {}, "Give 5 GHz the same name as 2.4 GHz?");
   const bk = S.status.backup;
   $("#bkInfo").innerHTML = `Names, icons, joined entries and known devices are copied to data/labels.json when they change, and come back by themselves if the database is lost. History and logs are not backed up.<br>
     ${bk.dir ? `Zips of the private files go to ${esc(bk.dir)} after each change. ${bk.last ? `Last one: ${esc(bk.last.name)}, ${ago(bk.last.ts)}.` : "None made yet."}${bk.left_out.length ? ` Left out because it holds a password or key: ${esc(bk.left_out.join(", "))}.` : ""}` : "To also get a zip in another folder after each change, set BACKUP_DIR in .env."}${bk.error ? `<br><span class="bad">The last backup failed: ${esc(bk.error)}</span>` : ""}`;

@@ -1,11 +1,11 @@
-"""Client for the HB710 web API: reads, and one setting it may change (Band Steering).
+"""Client for the HB710 web API: reads, and two settings it may change (Band Steering, the 5 GHz name).
 
 The HB710 ISP firmware speaks TP-Link's "cgi_gdpr" protocol (RSA-signed, AES-CBC
 encrypted JSON acts), the same one the `tplinkrouterc6u` library implements as
 TPLinkEXClient. We reuse its crypto and transport, and put a guard in front of it
 so this program can only *read*: every act must be a get (go), get-list (gl) or
-get-subtree (gs). The one exception is turning Band Steering on or off, in exactly the
-form the web admin sends it. Every other set, add, delete and operation act (reboot,
+get-subtree (gs). The exceptions are turning Band Steering on or off, and naming the
+5 GHz Wi-Fi. Every other set, add, delete and operation act (reboot,
 upgrade, ...) raises ReadOnlyViolation before anything is sent.
 
 The router allows one admin web session. Logging in throws out whoever is in the
@@ -14,6 +14,7 @@ the router part of that poll, and we log out again as soon as a poll is done.
 """
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
@@ -31,6 +32,9 @@ ALLOWED_CGI = {"/cgi/logout"}
 BAND_STEERING = "DEV2_WIFI_BANDSTEERING"
 ROOT = "0,0,0,0,0,0"
 ALLOWED_SETS = {(BAND_STEERING, ROOT, ROOT, (f'"enable":"{v}"',)) for v in "01"}
+WIFI = "DEV2_ADT_WIFI_COMMON"  # also holds the Wi-Fi passwords, so it is never read whole and is not in SAFE_OBJECTS
+WIFI_5G = "2,0,0,0,0,0"
+NAME_SET = re.compile(r'"primarySSID":"[^"\\]{1,32}"')
 
 
 class ReadOnlyViolation(RuntimeError):
@@ -56,6 +60,9 @@ def _guard(acts) -> None:
         if act.type == "cgi" and act.oid in ALLOWED_CGI:
             continue
         if act.type == "so" and (act.oid, act.stack, act.pstack, tuple(act.attrs)) in ALLOWED_SETS:
+            continue
+        if (act.type, act.oid, act.stack, act.pstack, len(act.attrs)) == ("so", WIFI, WIFI_5G, ROOT, 1) \
+                and NAME_SET.fullmatch(act.attrs[0]):
             continue
         raise ReadOnlyViolation(f"refusing '{act.type}' on {act.oid}: this tool may not change that")
 
@@ -163,6 +170,20 @@ class HB710:
         if self.client is None:
             raise RuntimeError("not logged in")
         self.client.req_act([self.client.ActItem("so", BAND_STEERING, attrs=[f'"enable":"{int(on)}"'])])
+
+    def wifi_names(self) -> dict[str, str]:
+        """The main Wi-Fi name of each band. Asks for the names only, never the passwords."""
+        if self.client is None:
+            raise RuntimeError("not logged in")
+        _, values = self.client.req_act([self.client.ActItem("gl", WIFI, attrs=["band", "primarySSID"])])
+        rows = values[0] if values and isinstance(values[0], list) else []
+        return {r["band"]: r["primarySSID"] for r in rows if r.get("band") and r.get("primarySSID")}
+
+    def set_5ghz_name(self, name: str) -> None:
+        if self.client is None:
+            raise RuntimeError("not logged in")
+        attr = f'"primarySSID":{json.dumps(name, ensure_ascii=False)}'
+        self.client.req_act([self.client.ActItem("so", WIFI, stack=WIFI_5G, attrs=[attr])])
 
     def read_log(self) -> str:
         """The System Log as text, loaded the way the web admin's own log page does. Both paths are fixed, plain GETs."""
