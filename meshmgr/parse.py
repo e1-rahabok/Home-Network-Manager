@@ -41,6 +41,8 @@ SAFE_OBJECTS: frozenset[str] = frozenset(OBJECTS) | {
     "DEV2_WIFI_APDEV_AP", "DEV2_WIFI_APDEV_STATS", "DEV2_WIFI_APDEV_QOE", "DEV2_WIFI_APDEV_STEHISTORY",
     "DEV2_WIFI_DE_NEIGHBORBSS", "DEV2_WIFI_DE_ASSOC_DATA", "DEV2_WIFI_DE_DISASSOC_DATA",
     "DEV2_WIFI_DE_FAILCNNCT_DATA", "DEV2_WIFI_DE_CHANNEL_SCAN", "DEV2_WIFI_RADIO",
+    # Read only after loading main/dhcp.htm, exactly as the web admin's DHCP page does (see HB710.read_dhcp).
+    "DEV2_DHCPV4_SERVER_POOL", "DEV2_DHCPV4_POOL_STATICADDR",
 }
 
 
@@ -376,3 +378,36 @@ def normalise(raw: dict) -> dict:
     snap["clients"] = [c for n in nodes for c in n.get("client_list", [])]
     snap["band_steering"] = {"1": True, "0": False}.get(str((rows(raw, "DEV2_WIFI_BANDSTEERING") or [{}])[0].get("enable")))
     return snap
+
+def _ip_num(ip: str | None) -> int | None:
+    parts = (ip or "").split(".")
+    if len(parts) != 4 or not all(x.isdigit() and int(x) < 256 for x in parts):
+        return None
+    return int(parts[0]) << 24 | int(parts[1]) << 16 | int(parts[2]) << 8 | int(parts[3])
+
+
+def dhcp_summary(pools: list[dict] | None, reserved: list[dict] | None) -> dict | None:
+    """The main DHCP range, lease time and reservations, from the router's DHCP pool objects."""
+    main = next((p for p in pools or [] if str(p.get("X_TP_MainPool")) == "1"), (pools or [None])[0])
+    if not main:
+        return None
+    lo, hi = _ip_num(main.get("minAddress")), _ip_num(main.get("maxAddress"))
+    return {
+        "enabled": str(main.get("enable", "1")) == "1",
+        "first": main.get("minAddress"),
+        "last": main.get("maxAddress"),
+        "size": hi - lo + 1 if lo is not None and hi is not None and hi >= lo else None,
+        "lease_s": to_int(main.get("leaseTime")),
+        "reserved": [{"mac": str(r.get("chaddr", "")).upper(), "ip": r.get("yiaddr"), "enabled": str(r.get("enable", "1")) == "1"}
+                     for r in reserved or [] if r.get("chaddr")],
+    }
+
+
+def dhcp_in_use(summary: dict | None, ips) -> int | None:
+    """How many of the given addresses fall inside the DHCP range."""
+    if not summary:
+        return None
+    lo, hi = _ip_num(summary.get("first")), _ip_num(summary.get("last"))
+    if lo is None or hi is None:
+        return None
+    return len({n for n in map(_ip_num, ips) if n is not None and lo <= n <= hi})

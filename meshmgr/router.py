@@ -196,6 +196,16 @@ class HB710:
             raise ConnectionError(f"the router answered {code} for its log")
         return body if re.search(r"^\d{4}-\d\d-\d\d ", body, re.M) else self.client._encryption.aes_decrypt(body)
 
+    def read_dhcp(self) -> tuple[list[dict] | None, list[dict] | None]:
+        """The DHCP pool and address reservations, read the way the web admin's DHCP page does:
+        first a plain GET of that page (the router only answers these objects after it), then two reads."""
+        if self.client is None:
+            raise RuntimeError("not logged in")
+        self.client._request(f"{self.url.rstrip('/')}/main/dhcp.htm", method="GET")
+        pools = self.read("DEV2_DHCPV4_SERVER_POOL", "gl", ["enable", "X_TP_MainPool", "minAddress", "maxAddress", "leaseTime"])
+        reserved = self.read("DEV2_DHCPV4_POOL_STATICADDR", "gl", ["enable", "chaddr", "yiaddr"])
+        return pools, reserved
+
     def read_many(self, wanted: dict[str, str]) -> dict[str, list[dict] | None | dict]:
         """Read several objects; a failure on one object is recorded, not raised."""
         out: dict = {}
