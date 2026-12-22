@@ -935,6 +935,7 @@ async function pageSettings() {
     <h2>Router Wi-Fi</h2><div class="card"><div class="kv"><span>Band Steering</span><span id="bsNow"></span></div>
       <div class="note">With this on, the mesh tells devices which band to use, and may also push them between units. When it is turned off the router gives 5 GHz its own name; the second button gives both bands one name again. Each change restarts the Wi-Fi for a moment.</div>
       <div class="row"><button id="bsBtn"></button><button id="oneBtn">Use one name for 2.4 and 5 GHz</button><span class="muted" id="bsMsg"></span></div></div>
+    <h2>Addresses (DHCP)</h2><div class="card"><div class="kv" id="dhcpKv"></div><div class="note">The router gives each device an address from this range and keeps it for the lease time after the device leaves. Shown here only; this site does not change it.</div></div>
     <h2>Device details</h2><div class="card"><div class="note" id="mkInfo"></div><div class="row"><button id="mkBtn">Update now</button><span class="muted" id="mkMsg"></span></div></div>
     <h2>Backup</h2><div class="card"><div class="note" id="bkInfo"></div></div>
     <h2>Phones</h2><div class="card"><div id="phones"></div><div class="row" id="pairrow"></div></div>
@@ -956,6 +957,13 @@ async function pageSettings() {
   };
   $("#bsBtn").onclick = () => change("/api/router/band-steering", { on: !bs }, `Turn Band Steering ${bs ? "off" : "on"}?`);
   $("#oneBtn").onclick = () => change("/api/router/one-name", {}, "Give 5 GHz the same name as 2.4 GHz?");
+  const dh = S.status.dhcp, hours = s => s % 3600 ? `${Math.round(s / 60)} min` : `${s / 3600} h`;
+  $("#dhcpKv").innerHTML = !dh ? '<span>Range</span><span class="muted">not read yet (read every 30 min)</span>' :
+    `<span>Range</span><span>${esc(dh.first)} to ${esc(dh.last)}${dh.size ? ` (${dh.size} addresses)` : ""}${dh.enabled ? "" : ' <span class="bad">DHCP server off</span>'}</span>
+     <span>In use now</span><span>${dh.in_use ?? "–"}${dh.size && dh.in_use != null ? ` of ${dh.size}` : ""}</span>
+     <span>Lease time</span><span>${dh.lease_s ? hours(dh.lease_s) : "–"}</span>
+     <span>Reserved</span><span>${dh.reserved.length ? dh.reserved.map(r => `${esc(r.ip)} for ${esc(r.mac)}${r.enabled ? "" : " (off)"}`).join("<br>") : "none"}</span>
+     <span>Read</span><span>${ago(dh.read)}</span>`;
   const bk = S.status.backup;
   $("#bkInfo").innerHTML = `Names, icons, joined entries and known devices are copied to data/labels.json when they change, and come back by themselves if the database is lost. History and logs are not backed up.<br>
     ${bk.dir ? `Zips of the private files go to ${esc(bk.dir)} after each change. ${bk.last ? `Last one: ${esc(bk.last.name)}, ${ago(bk.last.ts)}.` : "None made yet."}${bk.left_out.length ? ` Left out because it holds a password or key: ${esc(bk.left_out.join(", "))}.` : ""}` : "To also get a zip in another folder after each change, set BACKUP_DIR in .env."}${bk.error ? `<br><span class="bad">The last backup failed: ${esc(bk.error)}</span>` : ""}`;

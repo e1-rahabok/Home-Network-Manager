@@ -27,6 +27,7 @@ Pages:
   for model, system, names and software versions. No password is ever tried. It never runs by itself,
   only one device at a time, and never on the router or mesh units
 - **Wi-Fi & radios**: channel, width, airtime used and noise per node and band; SSIDs; weak-signal devices
+- **Addresses (DHCP)** in Settings: the address range, how many addresses are in use, lease time and reservations (read every 30 minutes, the way the router's own DHCP page reads them; shown only, never changed)
 - **Traffic**: WAN throughput, per-node throughput, top devices by data
 - **Events**: node drops/rejoins, backhaul and parent changes, firmware changes, device connects, roams and band changes
 - **Logs**: the router's System Log (read every 5 minutes) and this server's events in one list, with counts of errors,

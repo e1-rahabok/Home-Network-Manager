@@ -12,7 +12,7 @@ from .config import Settings
 from .logs import parse_log, utc_offset
 from .links import lan_address, own_cable_speeds
 from .own import own_details
-from .parse import OBJECTS, normalise
+from .parse import OBJECTS, dhcp_summary, normalise
 from .ping import ping_all
 from .profiles import newcomers
 from .router import HB710, RouterBusy, WrongPassword
@@ -24,6 +24,7 @@ WRONG_PASSWORD_BACKOFF_S = 30 * 60
 LIVE_ROUTER_S = 10
 LIVE_PING_S = 1
 NORMAL_PING_S = 15
+DHCP_EVERY_S = 1800  # the address range rarely changes
 LOG_EVERY_S = 300  # the router keeps its log for hours, so there is no need to fetch it every minute
 CONFIRM_TRIES, CONFIRM_WAIT_S = 6, 5  # the router restarts its Wi-Fi after a change, so reading it back can take a while
 MONITOR_GAP_S = 90  # no pings for this long means this computer slept, not that the mesh was down
@@ -49,6 +50,8 @@ class Collector:
             self.mark_devices(self.last)
         self.own = own_details()
         self.log_tried = 0.0
+        self.dhcp_tried = 0.0
+        self.dhcp: dict | None = store.get_kv("dhcp")
         self.empty_answers = 0
         self.log_read: float | None = store.get_kv("router_log_read")
         self.log_error: str | None = None
@@ -256,6 +259,20 @@ class Collector:
         self.log_read, self.log_error = ts, None
         self.store.set_kv("router_log_read", ts)
 
+    def _read_dhcp(self, ts: float) -> None:
+        """Read the DHCP range now and then. A failure here never spoils the poll it is part of."""
+        if ts - self.dhcp_tried < DHCP_EVERY_S:
+            return
+        self.dhcp_tried = ts
+        try:
+            summary = dhcp_summary(*self.router.read_dhcp())
+        except Exception as exc:  # noqa: BLE001
+            log.warning("DHCP settings not read: %s", exc)
+            return
+        if summary:
+            self.dhcp = {**summary, "read": ts}
+            self.store.set_kv("dhcp", self.dhcp)
+
     def set_band_steering(self, on: bool) -> None:
         self._change(f"Band Steering turned {'on' if on else 'off'}", lambda r: r.band_steering(),
                      lambda now: now is on, lambda r, now: r.set_band_steering(on))
@@ -361,6 +378,7 @@ class Collector:
         try:
             raw = self.router.read_many(OBJECTS)
             self._read_log(raw, ts)
+            self._read_dhcp(ts)
         finally:
             self.router.logout()
 

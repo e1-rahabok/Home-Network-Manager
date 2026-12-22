@@ -17,6 +17,7 @@ from .backup import Backup
 from .collector import Collector, NotChanged
 from .config import Settings
 from .devices import RULES
+from .parse import dhcp_in_use
 from .listen import Listener
 from . import logs as lg
 from .makers import Makers
@@ -177,7 +178,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "listening": listener.active,
             "scan": {**scanner.batch, "step": scanner.step} if scanner.batch else None,
             "switch": load_switch(s.db_path.parent / "switch.json"),
+            "dhcp": dhcp_status(),
         }
+
+    def dhcp_status() -> dict | None:
+        if not col.dhcp:
+            return None
+        snap = col.last or {}
+        ips = [c.get("ip") for c in snap.get("clients", []) if c.get("online", True)] + [n.get("ip") for n in snap.get("nodes", [])]
+        return {**col.dhcp, "in_use": dhcp_in_use(col.dhcp, ips)}
 
     @app.get("/api/series")
     def series(table: str, field: str, minutes: float = 1440, mac: str | None = None, name: str | None = None,
